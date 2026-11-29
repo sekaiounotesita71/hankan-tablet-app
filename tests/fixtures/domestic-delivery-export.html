@@ -11,7 +11,7 @@ Object.assign(demoSale,{product_subtotal_8_jpy:28107,product_subtotal_10_jpy:0,s
 demoSale.lines.forEach(line=>line.tax_rate=8);
 var demoSources=[
 {id:'source-1',session_id:'session-demo',importer_code:'10',store_name:'FB(TMR10)',external_order_no:'0005',box_no:'9',origin:'北海道',net_weight:3,ordered_qty:3,ordered_unit:'kg',input_qty:3,input_unit:'Kg'},
-{id:'source-2',session_id:'session-demo',importer_code:'10',store_name:'Yamu Restaurant\nBangkok',external_order_no:'6',box_no:'6',origin:'大分',net_weight:3.3,ordered_qty:3,ordered_unit:'kg',input_qty:3.3,input_unit:'Kg'},
+{id:'source-2',session_id:'session-demo',importer_code:'10',store_name:'Yamu Restaurant\nBangkok',external_order_no:'6',box_no:'6',origin:'大分',net_weight:null,ordered_qty:3,ordered_unit:'kg',input_qty:3.3,input_unit:'Kg'},
 {id:'source-3',session_id:'session-demo',importer_code:'10',store_name:'MISHO',external_order_no:'7',box_no:'11',origin:'愛媛',net_weight:1.4,ordered_qty:2,ordered_unit:'尾',input_qty:2,input_unit:'尾'}];
 function domesticSaleForDocument(){return Promise.resolve(structuredClone(demoSale))}
 function showToast(message){document.getElementById('test-message').textContent=message}

@@ -15,7 +15,8 @@
     {key:"unitPrice",label:"\u5358\u4fa1 \u5186",width:12},
     {key:"amount",label:"\u5408\u8a08\u91d1\u984d \u5186",width:16},
     {key:"customerName",label:"\u5f97\u610f\u5148\u30fb\u5e97\u8217\u540d",width:22},
-    {key:"quantity",label:"\u6570\u91cf",width:10}
+    {key:"quantity",label:"\u6570\u91cf",width:10},
+    {key:"unit",label:"\u5358\u4f4d",width:8}
   ].map(column=>Object.freeze(column)));
   const defaultColumns8=Object.freeze(columns.slice(0,8).map(column=>column.key));
   const columnMap=new Map(columns.map(column=>[column.key,column]));
@@ -67,7 +68,7 @@
     }
   }
 
-  function makeRows(sale,sourceSales=[]){
+  function makeRows(sale,sourceSales=[],{useWorkNet=false}={}){
     if(!sale||sale.status!=="confirmed")throw new Error("A confirmed sale is required.");
     if(!Array.isArray(sale.lines)||!sale.lines.length)throw new Error("Sale lines are required.");
     if(!Array.isArray(sourceSales))throw new TypeError("sourceSales must be an array.");
@@ -89,7 +90,8 @@
       const metadataSaved=line.delivery_metadata_saved===true;
       const metadata=(key,fallback)=>line[key]??(metadataSaved?"":fallback);
       let weight="";
-      if(normalizedUnit(unit)==="kg")weight=quantity;
+      if(useWorkNet)weight=number(source?.net_weight,"net_weight",{optional:true});
+      else if(normalizedUnit(unit)==="kg")weight=quantity;
       else if(sourceMatchesQuantity(source,quantity,unit))weight=number(source.net_weight,"net_weight",{optional:true});
       let spec=line.delivery_spec;
       if(spec==null&&!metadataSaved){
@@ -106,6 +108,7 @@
         spec:text(spec,"delivery_spec"),
         origin:text(source?.origin,"origin"),
         quantity,
+        unit,
         weight,
         unitPrice:number(line.unit_price_jpy,"unit_price_jpy"),
         // The confirmed domestic amount may deliberately differ from quantity * price.

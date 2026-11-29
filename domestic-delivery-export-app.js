@@ -18,22 +18,24 @@
     const savedColumns=Array.isArray(value?.columns)?value.columns.filter(key=>key!=="remarks"):[];
     const valid=savedColumns.length&&new Set(savedColumns).size===savedColumns.length&&savedColumns.every(k=>known.includes(k));
     const columns=valid?savedColumns:[...core().defaultColumns8];
-    if((!valid||![2,3,4,5].includes(value?.version))&&!columns.includes("customerName"))columns.splice(columns.indexOf("orderNo")+1,0,"customerName");
+    if((!valid||![2,3,4,5,6].includes(value?.version))&&!columns.includes("customerName"))columns.splice(columns.indexOf("orderNo")+1,0,"customerName");
     const jnext=rules.importerCode==="10";
-    if(jnext&&(!valid||![4,5].includes(value?.version))){
+    if(jnext&&(!valid||![4,5,6].includes(value?.version))){
       const carton=columns.indexOf("cartonNo"),customer=columns.indexOf("customerName");
       if(carton>=0&&customer>carton)[columns[carton],columns[customer]]=[columns[customer],columns[carton]];
     }
-    if(jnext&&(!valid||value?.version!==5)){
+    if(jnext&&(!valid||value?.version!==6)){
       if(!columns.includes("weight")){
         const price=columns.indexOf("unitPrice");
         columns.splice(price<0?columns.length:price,0,"weight");
       }
-      const quantity=columns.indexOf("quantity");
-      if(quantity>=0)columns.splice(quantity,1);
-      columns.splice(columns.indexOf("weight"),0,"quantity");
+      for(const key of ["quantity","unit"]){
+        const index=columns.indexOf(key);
+        if(index>=0)columns.splice(index,1);
+      }
+      columns.splice(columns.indexOf("weight"),0,"quantity","unit");
     }
-    return{version:jnext?5:2,columns,prefix:rules.prefix?String(value?.prefix??rules.prefix).slice(0,100):"",orderLabel:String(value?.orderLabel??rules.orderLabel).slice(0,120)};
+    return{version:jnext?6:2,columns,prefix:rules.prefix?String(value?.prefix??rules.prefix).slice(0,100):"",orderLabel:String(value?.orderLabel??rules.orderLabel).slice(0,120)};
   }
   function remember(code,importerCode,value){
     const key=settingsKey(code,importerCode);
@@ -48,7 +50,8 @@
       const part=ids.slice(start,start+100);
       sources.push(...await fetchPaged(()=>supabaseClient.from("sales_records").select("id,session_id,importer_code,store_name,external_order_no,box_no,origin,net_weight,ordered_qty,ordered_unit,input_qty,input_unit").in("id",part).order("id")));
     }
-    const rows=core().makeRows(sale,sources);
+    const useWorkNet=importerRules(sale.source_importer_code).importerCode==="10";
+    const rows=core().makeRows(sale,sources,{useWorkNet});
     const schemaReady=sale.lines.every(l=>Object.prototype.hasOwnProperty.call(l,"delivery_export_revision"));
     return{sale,rows,schemaReady};
   }
