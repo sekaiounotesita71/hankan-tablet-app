@@ -155,11 +155,11 @@ test('only planned importer 10 gets the J NEXT carton prefix; other importers re
 
 test('only importer 10 upgrades old exports with quantity and unit immediately before NET weight',()=>{
   const oldDefault=Array.from(appContext().preferences('code','01').columns);
-  const expected=[...oldDefault.slice(0,6),'quantity','unit',...oldDefault.slice(6)];
+  const expected=['orderNo','cartonNo','customerName',...oldDefault.slice(3,6),'quantity','unit',...oldDefault.slice(6)];
   assert.deepEqual(Array.from(appContext().preferences('code','10').columns),expected);
   const previous={version:2,columns:oldDefault,orderLabel:'J NEXT order'};
   const updated=appContext(previous).preferences('code','10');
-  assert.equal(updated.version,6);
+  assert.equal(updated.version,7);
   assert.deepEqual(Array.from(updated.columns),expected);
   assert.equal(updated.orderLabel,'J NEXT order');
   assert.deepEqual(Array.from(appContext(previous).preferences('code','01').columns),oldDefault);
@@ -167,13 +167,22 @@ test('only importer 10 upgrades old exports with quantity and unit immediately b
   assert.deepEqual(Array.from(appContext(v3).preferences('code','10').columns),expected);
   const custom=['cartonNo','orderNo','customerName','amount','unitPrice'];
   assert.deepEqual(Array.from(appContext({...v3,columns:custom}).preferences('code','10').columns),
-    ['customerName','orderNo','cartonNo','amount','quantity','unit','weight','unitPrice']);
+    ['cartonNo','orderNo','customerName','amount','quantity','unit','weight','unitPrice']);
   assert.deepEqual(Array.from(appContext({...v3,version:4,columns:custom}).preferences('code','10').columns),
     ['cartonNo','orderNo','customerName','amount','quantity','unit','weight','unitPrice']);
   const v5={...previous,version:5,columns:['amount','quantity','orderNo','weight','cartonNo','customerName']};
   assert.deepEqual(Array.from(appContext(v5).preferences('code','10').columns),
     ['amount','orderNo','quantity','unit','weight','cartonNo','customerName']);
   assert.deepEqual(Array.from(appContext({...v3,version:6,columns:custom}).preferences('code','10').columns),custom);
+});
+
+test('existing importer 10 preferences swap only the old customer and carton B/C positions',()=>{
+  const columns=['orderNo','customerName','cartonNo','quantity','unit','weight','amount','productName'];
+  const stored={version:6,columns};
+  assert.deepEqual(Array.from(appContext(stored).preferences('code','10').columns),
+    ['orderNo','cartonNo','customerName',...columns.slice(3)]);
+  assert.deepEqual(Array.from(appContext({...stored,version:7}).preferences('code','10').columns),columns);
+  assert.deepEqual(Array.from(appContext(stored).preferences('code','01').columns),columns);
 });
 
 test('obsolete remarks are stripped without resetting saved delivery data columns',()=>{

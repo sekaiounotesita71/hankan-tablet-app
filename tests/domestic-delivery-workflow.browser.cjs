@@ -77,10 +77,10 @@ test('importer 10 downloads one order-sorted sheet and uses the same persisted a
     await waitStatus(page,'CSV出力済み');
     const csvData=parseCsv(fs.readFileSync(await csvDownload.path(),'utf8'));
     assert.equal(csvData[0].length,11);assert.equal(csvData.length,4);
-    assert.deepEqual(csvData[0].slice(1,3),['得意先・店舗名','カートンNO']);
+    assert.deepEqual(csvData[0].slice(1,3),['カートンNO','得意先・店舗名']);
     assert.deepEqual(csvData[0].slice(6,9),['数量','単位','NET重量 (kg)']);
     assert.ok(!csvData[0].includes('備考'));
-    assert.equal(csvData[3][0],'0000123');assert.equal(csvData[1][1],'東京店');assert.equal(csvData[2][2],'JNX/No,Y0012');
+    assert.equal(csvData[3][0],'0000123');assert.equal(csvData[1][2],'東京店');assert.equal(csvData[2][1],'JNX/No,Y0012');
     assert.deepEqual(csvData.slice(1).map(row=>row.slice(6,9)),[['3.3','Kg',''],['2','尾','1.4'],['1.13','Kg','3']]);
     const excelPromise=page.waitForEvent('download');await click(page,'excel');const excelDownload=await excelPromise;
     await waitStatus(page,'Excel出力済み');
@@ -95,7 +95,8 @@ test('importer 10 downloads one order-sorted sheet and uses the same persisted a
     assert.equal(sheet.getCell('I3').value,1.4);
     assert.equal(sheet.getCell('I4').value,3);
     assert.equal(sheet.getCell('K4').value,3447);
-    assert.equal(sheet.getCell('C3').value,'JNX/No,Y0012');
+    assert.equal(sheet.getCell('B3').value,'JNX/No,Y0012');
+    assert.equal(sheet.getCell('C2').value,'東京店');
     const printed=await page.evaluate(()=>DomesticDocuments.css()+DomesticDocuments.delivery(demoSale,{},{
       caseNumbers:new Map(demoSale.lines.map((line,i)=>[line.id,line.delivery_carton_no||demoSources[i].box_no]))
     }));

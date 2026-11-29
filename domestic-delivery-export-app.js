@@ -18,13 +18,12 @@
     const savedColumns=Array.isArray(value?.columns)?value.columns.filter(key=>key!=="remarks"):[];
     const valid=savedColumns.length&&new Set(savedColumns).size===savedColumns.length&&savedColumns.every(k=>known.includes(k));
     const columns=valid?savedColumns:[...core().defaultColumns8];
-    if((!valid||![2,3,4,5,6].includes(value?.version))&&!columns.includes("customerName"))columns.splice(columns.indexOf("orderNo")+1,0,"customerName");
+    if((!valid||![2,3,4,5,6,7].includes(value?.version))&&!columns.includes("customerName"))columns.splice(columns.indexOf("orderNo")+1,0,"customerName");
     const jnext=rules.importerCode==="10";
-    if(jnext&&(!valid||![4,5,6].includes(value?.version))){
-      const carton=columns.indexOf("cartonNo"),customer=columns.indexOf("customerName");
-      if(carton>=0&&customer>carton)[columns[carton],columns[customer]]=[columns[customer],columns[carton]];
+    if(jnext&&(!valid||value?.version!==7)&&columns[0]==="orderNo"&&columns[1]==="customerName"&&columns[2]==="cartonNo"){
+      [columns[1],columns[2]]=[columns[2],columns[1]];
     }
-    if(jnext&&(!valid||value?.version!==6)){
+    if(jnext&&(!valid||![6,7].includes(value?.version))){
       if(!columns.includes("weight")){
         const price=columns.indexOf("unitPrice");
         columns.splice(price<0?columns.length:price,0,"weight");
@@ -35,7 +34,7 @@
       }
       columns.splice(columns.indexOf("weight"),0,"quantity","unit");
     }
-    return{version:jnext?6:2,columns,prefix:rules.prefix?String(value?.prefix??rules.prefix).slice(0,100):"",orderLabel:String(value?.orderLabel??rules.orderLabel).slice(0,120)};
+    return{version:jnext?7:2,columns,prefix:rules.prefix?String(value?.prefix??rules.prefix).slice(0,100):"",orderLabel:String(value?.orderLabel??rules.orderLabel).slice(0,120)};
   }
   function remember(code,importerCode,value){
     const key=settingsKey(code,importerCode);
