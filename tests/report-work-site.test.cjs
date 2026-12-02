@@ -19,7 +19,7 @@ function context(overrides={}){
     getMasters:()=>({importers:[],customers:[{code:"07-001",siteCode:"TYO"}]}),
     ...overrides
   };
-  vm.runInNewContext(between("function rowsWithBatchMeta(","function renderReportFilterCount("),ctx);
+  vm.runInNewContext(between("function rowsWithBatchMeta(","function resetCurrentOrderForm("),ctx);
   vm.runInNewContext(between("function groupedBySupplier(","function openPrintLoadingWindow("),ctx);
   return ctx;
 }
@@ -100,11 +100,70 @@ test("preview and DB-backed output apply the same importer exclusions to saved a
     return batches;
   };
   const codes=rows=>Array.from(rows,row=>row.productCode);
-  assert.deepEqual(codes(ctx.reportRows()),["P-01","P-12"]);
+  assert.deepEqual(codes(ctx.filterReportRows(ctx.printableRows(),ctx.reportFilter())),["P-01","P-12"]);
   assert.deepEqual(codes(await ctx.reportRowsForPrint()),["P-01","P-12"]);
   values["report-filter-importer"]="07";
-  assert.deepEqual(codes(ctx.reportRows()),[]);
+  assert.deepEqual(codes(ctx.filterReportRows(ctx.printableRows(),ctx.reportFilter())),[]);
   assert.deepEqual(codes(await ctx.reportRowsForPrint()),[]);
+});
+
+test("customer code and name match exactly within the existing report filters",()=>{
+  const values={
+    "report-filter-date":sampleRow.orderDate,"report-filter-site":"TYO","report-filter-importer":"07",
+    "report-filter-importer-exclude":"10","report-filter-supplier":"10","report-filter-customer":" ０７－００１ "
+  };
+  const ctx=context({val:id=>values[id]||""});
+  const exact={...sampleRow,customerName:"EDO"};
+  const rows=[
+    exact,{...exact,customerCode:"07-001A",customerName:"EDO-OTR"},
+    {...exact,customerCode:"07-002",customerName:"07-001"},
+    {...exact,siteCode:"OSA"},{...exact,supplierCode:"51"},
+    {...exact,importerCode:"10"},{...exact,orderDate:"2026-09-10"}
+  ];
+  assert.equal(ctx.reportFilter().customer,"07-001");
+  assert.deepEqual(Array.from(ctx.filterReportRows(rows,ctx.reportFilter())),[exact]);
+  assert.equal(ctx.reportPdfScope(ctx.reportFilter()),"07_除外-10_東京_得意先-07-001");
+  for(const input of [" EDO ","ＥＤＯ"]){
+    values["report-filter-customer"]=input;
+    assert.deepEqual(Array.from(ctx.filterReportRows(rows,ctx.reportFilter())),[exact]);
+  }
+  values["report-filter-customer"]="07-00";
+  assert.equal(ctx.filterReportRows(rows,ctx.reportFilter()).length,0);
+  values["report-filter-customer"]="";
+  assert.equal(ctx.filterReportRows(rows,ctx.reportFilter()).length,3);
+});
+
+test("customer candidates and count use the same fresh rows as output",async()=>{
+  const date=sampleRow.orderDate;
+  const values={
+    "report-filter-date":date,"report-filter-site":"TYO","report-filter-supplier":"10","report-filter-customer":"07-001",
+    "order-date":date,"batch-customer-code":"07-001","batch-customer-name":"EDO"
+  };
+  const list={innerHTML:""},badge={};
+  let refresh;
+  const ctx=context({
+    currentUser:{id:"user"},supabaseClient:{},val:id=>values[id]||"",
+    activeOrderRows:()=>[{...sampleRow,lineId:"draft"}],
+    document:{getElementById:id=>id==="report-customer-list"?list:badge},
+    reportFilterCountRequest:0,reportFilterCountTimer:0,clearTimeout:()=>{},setTimeout:callback=>{refresh=callback}
+  });
+  ctx.loadConfirmedReportBatchesFromDb=async requestedDate=>{
+    assert.equal(requestedDate,date);
+    return [
+      {orderDate:date,siteCode:"TYO",customer:{code:"07-001",name:"EDO"},rows:[{...sampleRow,lineId:"saved"}]},
+      {orderDate:date,siteCode:"TYO",customer:{code:"07-001A",name:"EDO-OTR"},rows:[sampleRow]},
+      {orderDate:date,siteCode:"OSA",customer:{code:"07-002",name:"Outside site"},rows:[sampleRow]}
+    ];
+  };
+  ctx.renderReportFilterCount();
+  await refresh();
+  assert.equal(list.innerHTML,'<option value="07-001" label="EDO"></option><option value="07-001A" label="EDO-OTR"></option>');
+  assert.match(badge.textContent,/対象 2明細.*得意先: 07-001/);
+  assert.deepEqual(Array.from(await ctx.reportRowsForPrint(),row=>row.lineId),["saved","draft"]);
+  values["report-filter-customer"]="";
+  ctx.renderReportFilterCount();
+  await refresh();
+  assert.match(badge.textContent,/対象 3明細.*全得意先/);
 });
 
 test("purchase orders omit site labels without changing supplier grouping or product order",()=>{
@@ -155,10 +214,11 @@ test("printing and supplier review preserve every selected row but do not print 
   assert.equal(rows[0].siteCode,"TYO");
 });
 
-test("site and importer exclusion changes trigger report count refresh",()=>{
+test("site, importer exclusion and customer changes trigger report count refresh",()=>{
   assert.match(html,/id="report-filter-site"/);
   assert.match(html,/id="report-filter-importer-exclude" list="importer-code-list"/);
-  assert.match(html,/\["report-filter-date","report-filter-importer","report-filter-importer-exclude","report-filter-supplier","report-filter-site"\]\.forEach/);
+  assert.match(html,/id="report-filter-customer" list="report-customer-list"/);
+  assert.match(html,/\["report-filter-date","report-filter-importer","report-filter-importer-exclude","report-filter-supplier","report-filter-site","report-filter-customer"\]\.forEach/);
 });
 
 if(process.env.REPORT_SITE_PREVIEW_DIR){

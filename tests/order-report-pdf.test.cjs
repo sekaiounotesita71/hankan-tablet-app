@@ -70,7 +70,7 @@ test("supplier review PDF is restricted to the selected line IDs and refuses a c
 });
 
 const fixtureDir=process.env.ORDER_REPORT_PDF_FIXTURES;
-test("Chrome downloads real PDF and ZIP without printing, and captures every line once",{skip:!fixtureDir,timeout:120000},async()=>{
+test("Chrome downloads only the selected customer in PDF and ZIP, with every selected line once",{skip:!fixtureDir,timeout:120000},async()=>{
   const {chromium}=require("playwright");
   const JSZip=require(path.join(fixtureDir,"jszip.min.js"));
   const browser=await chromium.launch({executablePath:process.env.CHROME_EXE,downloadsPath:fixtureDir,args:["--no-sandbox"]});
@@ -83,21 +83,23 @@ test("Chrome downloads real PDF and ZIP without printing, and captures every lin
       productName:`${code}-${String(i+1).padStart(3,"0")} 養殖本マグロ 腹上（血合いなし）`,
       englishName:"Bluefin Tuna Belly",qty:1.13,unit:"Kg",memo:i%3?"ウロコと内臓を除去して個別真空で。":"水洗い\n個別真空でお願いします。"});
     const rows=[...Array.from({length:58},(_,i)=>row("51",i)),...Array.from({length:3},(_,i)=>row("151",i))];
+    const outside={...row("51",99),customerCode:"01-007A",customerName:"別の得意先",productName:"出力対象外の商品"};
     const escape=html.match(/^function esc\(v\).*$/m)[0];
+    const criteria=between('<div class="report-criteria">','<div class="report-count">');
     const fixture=`<!doctype html><meta charset="utf-8">
+      ${html.match(/<style>[\s\S]*?<\/style>/)[0]}
       ${scripts.map(script=>`<script src="/${script}" defer></script>`).join("")}
+      <main><div class="report-tools">${criteria}</div>
       <button id="purchase" onclick="downloadOrderReport('purchase')">PO</button>
       <button id="ticket" onclick="downloadOrderReport('ticket')">Tickets</button>
       <button id="work" onclick="downloadSupplierWorkStatements()">Work</button>
+      </main>
       <script>
-      let appBusy=false, supplier="51";
-      const rows=${JSON.stringify(rows)};
-      const reportFilter=()=>({date:"2026-11-05",supplier,importer:"01",site:"TYO"});
-      const reportRowsForPrint=async()=>rows;
-      const val=()=>"2026-11-05";
+      let appBusy=false;
+      const rows=${JSON.stringify([...rows,outside])};
+      const val=id=>document.getElementById(id)?.value||"";
       const getMasters=()=>({importers:[],suppliers:[{code:"51",name:"丸新スズキ",boxPrefix:"MAR"},{code:"151",name:"別の仕入先"}]});
       const SupplierWorkProfilesApp={read:async()=>[]};
-      const reportSiteName=()=>"東京";
       const normalizeImporterCode=value=>value;
       const setAppBusy=active=>{appBusy=active};
       window.open=window.print=()=>{throw new Error("Printing or a popup was triggered")};
@@ -112,6 +114,8 @@ test("Chrome downloads real PDF and ZIP without printing, and captures every lin
       },true);
       ${guard}
       ${escape}
+      ${between("function normalizedImporter(","function renderReportFilterCount(")}
+      loadReportSourceRows=async()=>rows;
       ${between("function groupedBySupplier(","function openPrintLoadingWindow(")}
       </script>`;
     await page.route("**/*",async route=>{
@@ -130,6 +134,11 @@ test("Chrome downloads real PDF and ZIP without printing, and captures every lin
     page.on("console",message=>{if(message.type()==="error")browserErrors.push(message.text())});
     page.on("dialog",dialog=>{dialogs.push(dialog.message());void dialog.dismiss()});
     await page.goto("https://reports.test/");
+    await page.locator("#report-filter-date").fill("2026-11-05");
+    await page.locator("#report-filter-importer").fill("01");
+    await page.locator("#report-filter-site").selectOption("TYO");
+    await page.locator("#report-filter-supplier").fill("51");
+    await page.locator("#report-filter-customer").fill("01-007");
     async function clickDownload(kind){
       const pending=page.waitForEvent("download",{timeout:45000});
       await page.locator("#"+kind).click();
@@ -137,19 +146,25 @@ test("Chrome downloads real PDF and ZIP without printing, and captures every lin
       assert.equal(await item.failure(),null,JSON.stringify({url:item.url(),name:item.suggestedFilename(),browserErrors}));
       const buffer=fs.readFileSync(await item.path());
       const captures=await page.evaluate(()=>window.captures.splice(0));
+      assert.ok(captures.every(page=>!page.html.includes("51-100")&&!page.html.includes("出力対象外の商品")));
       return {buffer,captures,name:item.suggestedFilename()};
     }
     const po=await clickDownload("purchase");
-    assert.match(po.name,/発注書_2026-11-05_51_丸新スズキ_01_東京\.pdf$/);
+    assert.match(po.name,/発注書_2026-11-05_51_丸新スズキ_01_東京_得意先-01-007\.pdf$/);
     assert.equal(po.buffer.subarray(0,5).toString(),"%PDF-");
     assert.ok(po.captures.length>1);
     assert.ok(po.captures.every(page=>page.html.includes("<thead>")));
     assert.deepEqual(po.captures.flatMap(page=>[...page.html.matchAll(/<tr><td>(51-\d+)<\/td>/g)].map(match=>match[1])),rows.filter(row=>row.supplierCode==="51").map(row=>row.productCode));
     assert.ok(po.captures.every(page=>!page.html.includes("151-")));
     fs.writeFileSync(path.join(fixtureDir,"purchase.pdf"),po.buffer);
-    await page.evaluate(()=>{supplier=""});
+    await page.locator("#report-filter-supplier").fill("");
     for(const kind of ["ticket","work"]){
-      if(kind==="work")await page.setViewportSize({width:390,height:844});
+      if(kind==="work"){
+        await page.setViewportSize({width:390,height:844});
+        assert.ok(await page.locator(".report-criteria").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        assert.deepEqual(await page.locator("#report-filter-customer").evaluate(el=>[el.labels[0].textContent,el.value]),
+          ["得意先（任意）","01-007"]);
+      }
       const result=await clickDownload(kind);
       assert.match(result.name,/発注先別\.zip$/);
       const zip=await JSZip.loadAsync(result.buffer);

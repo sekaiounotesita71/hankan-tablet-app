@@ -55,10 +55,11 @@ main{padding:12px;max-width:1480px;margin:0 auto}.layout{display:grid;grid-templ
 .agency-users .user-admin-table tbody tr{cursor:default}
 .summary{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line);background:#fff}.pill{display:inline-flex;align-items:center;min-height:30px;padding:0 10px;border-radius:999px;background:var(--accent-bg);color:var(--accent);font-weight:900;font-size:12px}.pill.warn{background:#fff6e6;color:var(--warn)}.pill.blue{background:var(--blue-bg);color:var(--blue)}
 .report-tools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end}
-.report-criteria{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;align-items:end}
+.report-criteria{grid-column:1/-1;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end}
 .report-criteria input,.report-criteria select{min-width:0}
 .report-count{grid-column:1/-1;display:flex;align-items:center;min-height:32px}
 .report-count .pill{min-width:0;overflow-wrap:anywhere}
+@media(max-width:1120px){.report-criteria{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.report-criteria{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){
   .report-print-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -375,6 +376,8 @@ main{padding:12px;max-width:1480px;margin:0 auto}.layout{display:grid;grid-templ
           <label>輸入社（除外）<input id="report-filter-importer-exclude" list="importer-code-list" autocomplete="off" placeholder="例：07, 10"></label>
           <label>発注先（任意）<input id="report-filter-supplier" list="supplier-code-list" placeholder="空欄 = 全発注先"></label>
           <label>作業拠点<select id="report-filter-site"><option value="">全拠点</option><option value="OSA">大阪</option><option value="TYO">東京</option></select></label>
+          <label>得意先（任意）<input id="report-filter-customer" list="report-customer-list" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="コード・得意先名"></label>
+          <datalist id="report-customer-list"></datalist>
         </div>
         <div class="report-count"><span id="report-filter-count" class="pill warn" role="status">条件を指定してください</span></div>
         <button class="btn primary" type="button" onclick="downloadOrderReport('purchase')">発注書 PDF保存</button>
@@ -12872,7 +12875,8 @@ function reportFilter(){
     importer:normalizedImporter(val("report-filter-importer")),
     importerExclude:[...new Set(normalizedImporter(val("report-filter-importer-exclude")).split(/[,、;]+/).map(value=>value.trim()).filter(Boolean))],
     supplier:normalizedImporter(val("report-filter-supplier")),
-    site:val("report-filter-site")
+    site:val("report-filter-site"),
+    customer:normalizedImporter(val("report-filter-customer"))
   };
 }
 function reportSiteCode(row){return String(row?.siteCode||row?.site_code||"OSA").trim().toUpperCase()}
@@ -12889,8 +12893,8 @@ function filterReportRows(sourceRows,filter,showAlert=false){
   const excludedImporters=new Set(filter.importerExclude||[]);
   const excludeAll=["all","全て","すべて"].some(value=>excludedImporters.has(value));
   const allSuppliers=!filter.supplier||["all","全て","すべて"].includes(filter.supplier);
-  const rows=(sourceRows||[]).filter(r=>{
-    const date=(r.orderDate||r.shipDate||"")===filter.date;
+  const scopedRows=(sourceRows||[]).filter(r=>{
+    if((r.orderDate||r.shipDate||"")!==filter.date)return false;
     const code=normalizedImporter(r.importerCode);
     const name=normalizedImporter(r.importerName);
     const supplierText=[r.supplierCode,r.supplierName].filter(Boolean).join(" ");
@@ -12899,13 +12903,14 @@ function filterReportRows(sourceRows,filter,showAlert=false){
     const siteOk=!filter.site||reportSiteCode(r)===filter.site;
     const importerOk=(allImporters||code===filter.importer||name===filter.importer)
       &&!excludeAll&&!excludedImporters.has(code)&&!excludedImporters.has(name);
-    return date&&importerOk&&supplierOk&&siteOk;
+    return importerOk&&supplierOk&&siteOk;
   });
+  const customerCodeSelected=filter.customer&&scopedRows.some(r=>normalizedImporter(r.customerCode)===filter.customer);
+  const rows=!filter.customer?scopedRows:scopedRows.filter(r=>customerCodeSelected
+    ?normalizedImporter(r.customerCode)===filter.customer
+    :normalizedImporter(r.customerName)===filter.customer);
   if(showAlert&&!rows.length)alert("指定した条件に一致する明細がありません");
   return rows;
-}
-function reportRows(showAlert=false){
-  return filterReportRows(printableRows(),reportFilter(),showAlert);
 }
 async function loadConfirmedReportBatchesFromDb(orderDate){
   const batches=[];
@@ -12933,29 +12938,39 @@ async function loadConfirmedReportBatchesFromDb(orderDate){
   });
   return batches.map(batch=>dbBatchToBatch(batch,byBatch.get(batch.id)||[]));
 }
+async function loadReportSourceRows(date){
+  if(!supabaseClient||!currentUser)return printableRows();
+  const batches=await loadConfirmedReportBatchesFromDb(date);
+  const currentRows=activeOrderRows().map(r=>({
+    ...r,
+    orderDate:val("order-date"),
+    shipDate:val("order-date"),
+    batchNote:val("batch-note"),
+    importerCode:val("batch-importer-code"),
+    importerName:val("batch-importer-name"),
+    customerCode:val("batch-customer-code"),
+    customerName:val("batch-customer-name"),
+    siteCode:currentOrderSiteCode()
+  }));
+  return [...batches.flatMap(rowsWithBatchMeta),...currentRows];
+}
 async function reportRowsForPrint(showAlert=false){
   const filter=reportFilter();
-  if(!filter.date){
-    if(showAlert)alert("帳票出力の日付を指定してください");
-    return [];
+  if(!filter.date)return filterReportRows([],filter,showAlert);
+  return filterReportRows(await loadReportSourceRows(filter.date),filter,showAlert);
+}
+function renderReportCustomerOptions(sourceRows,filter){
+  const list=document.getElementById("report-customer-list");
+  if(!list)return;
+  const customers=new Map();
+  for(const row of filterReportRows(sourceRows,{...filter,customer:""})){
+    const value=String(row.customerCode||row.customerName||"").trim();
+    const key=normalizedImporter(value);
+    if(key&&!customers.has(key))customers.set(key,{value,name:row.customerName||""});
   }
-  let sourceRows=printableRows();
-  if(supabaseClient&&currentUser){
-    const batches=await loadConfirmedReportBatchesFromDb(filter.date);
-    const currentRows=activeOrderRows().map(r=>({
-      ...r,
-      orderDate:val("order-date"),
-      shipDate:val("order-date"),
-      batchNote:val("batch-note"),
-      importerCode:val("batch-importer-code"),
-      importerName:val("batch-importer-name"),
-      customerCode:val("batch-customer-code"),
-      customerName:val("batch-customer-name"),
-      siteCode:currentOrderSiteCode()
-    }));
-    sourceRows=[...batches.flatMap(rowsWithBatchMeta),...currentRows];
-  }
-  return filterReportRows(sourceRows,filter,showAlert);
+  const markup=[...customers.values()].sort((a,b)=>a.value.localeCompare(b.value,"ja",{numeric:true}))
+    .map(({value,name})=>`<option value="${esc(value)}" label="${esc(name)}"></option>`).join("");
+  if(list.innerHTML!==markup)list.innerHTML=markup;
 }
 function renderReportFilterCount(){
   const badge=document.getElementById("report-filter-count");
@@ -12964,17 +12979,21 @@ function renderReportFilterCount(){
   const requestId=++reportFilterCountRequest;
   clearTimeout(reportFilterCountTimer);
   if(!filter.date){
+    renderReportCustomerOptions([],filter);
     badge.textContent="日付を指定";
     badge.className="pill warn";
     return;
   }
-  const rows=reportRows(false);
+  const sourceRows=printableRows();
+  const rows=filterReportRows(sourceRows,filter);
+  renderReportCustomerOptions(sourceRows,filter);
   const allImporters=!filter.importer||["all","全て","すべて"].includes(filter.importer);
   const allSuppliers=!filter.supplier||["all","全て","すべて"].includes(filter.supplier);
   const siteLabel=filter.site?reportSiteName({siteCode:filter.site}):"全拠点";
   const conditionLabel=[siteLabel,allImporters?"全輸入社":`輸入社: ${val("report-filter-importer")}`,
     filter.importerExclude.length?`除外: ${filter.importerExclude.map(value=>value.toUpperCase()).join("、")}`:"",
-    allSuppliers?"全発注先":`発注先: ${val("report-filter-supplier")}`].filter(Boolean).join(" / ");
+    allSuppliers?"全発注先":`発注先: ${val("report-filter-supplier")}`,
+    filter.customer?`得意先: ${val("report-filter-customer").trim()}`:"全得意先"].filter(Boolean).join(" / ");
   badge.textContent=`対象 ${rows.length}明細 / ${conditionLabel}`;
   badge.className=rows.length?"pill blue":"pill warn";
   if(!supabaseClient||!currentUser)return;
@@ -12983,8 +13002,10 @@ function renderReportFilterCount(){
   badge.className="pill warn";
   reportFilterCountTimer=setTimeout(async ()=>{
     try{
-      const dbRows=await reportRowsForPrint(false);
+      const dbSourceRows=await loadReportSourceRows(filter.date);
       if(requestId!==reportFilterCountRequest||filterKey!==JSON.stringify(reportFilter()))return;
+      renderReportCustomerOptions(dbSourceRows,filter);
+      const dbRows=filterReportRows(dbSourceRows,filter);
       badge.textContent=`対象 ${dbRows.length}明細 / ${conditionLabel}`;
       badge.className=dbRows.length?"pill blue":"pill warn";
     }catch(error){
@@ -14612,7 +14633,8 @@ function pickingTicketPages(rows){
 function reportPdfScope(filter){
   const importer=["all","全て","すべて"].includes(filter.importer)?"":filter.importer;
   const excluded=(filter.importerExclude||[]).join("-").toUpperCase();
-  return [importer?.toUpperCase(),excluded?`除外-${excluded}`:"",filter.site?reportSiteName({siteCode:filter.site}):""].filter(Boolean).join("_");
+  return [importer?.toUpperCase(),excluded?`除外-${excluded}`:"",filter.site?reportSiteName({siteCode:filter.site}):"",
+    filter.customer?`得意先-${filter.customer.toUpperCase()}`:""].filter(Boolean).join("_");
 }
 async function downloadOrderReport(kind){
   const filter=reportFilter();
@@ -17395,7 +17417,7 @@ function applySearchResult(type,index){
     renderConfirmedOrders();
   });
 });
-["report-filter-date","report-filter-importer","report-filter-importer-exclude","report-filter-supplier","report-filter-site"].forEach(id=>{
+["report-filter-date","report-filter-importer","report-filter-importer-exclude","report-filter-supplier","report-filter-site","report-filter-customer"].forEach(id=>{
   document.addEventListener("input",e=>{
     if(e.target?.id!==id)return;
     renderReportFilterCount();
