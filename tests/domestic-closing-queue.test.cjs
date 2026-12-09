@@ -22,6 +22,7 @@ function setup(changes={}){
   const buttons=['pending','closed','all'].map(status=>({dataset:{closingQueueStatus:status},setAttribute(key,value){this[key]=value}}));
   const context={
     customers:[customer('01')],receivableRows:[],receivablePayments:[],domesticClosingRows:[],
+    domesticCreditNotes:[],domesticCreditOffsets:[],DomesticCredits:require('../domestic-credit-model.js'),
     domesticClosingQueueCache:null,domesticClosingQueueStatus:'pending',domesticClosingLoaded:true,domesticClosingDbReady:true,domesticClosingLoadError:'',
     today:()=> '2026-10-05',value:id=>get(id).value,
     normalize:value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,''),

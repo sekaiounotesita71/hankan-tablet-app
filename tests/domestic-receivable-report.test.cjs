@@ -101,14 +101,15 @@ test('inline scripts compile and report controls are independent of current unpa
   for(const id of ['domestic-ar-report-range','domestic-ar-report-site','domestic-ar-report-scope','domestic-ar-report-customer'])assert.ok(html.includes(`id="${id}"`));
 });
 test('report read failures close the print window and never fall back to cached totals',async()=>{
-  for(const fail of [false,true]){
+  for(const fail of [false,'receivables','credits']){
     const row=record('a','2026-09-10');let output='',closed=false,error='',fetches=0,opened=0;
     const printWindow={document:{open(){},write(s){output=s},close(){}},close(){closed=true},focus(){}};
     const ctx={appBusy:false,currentUser:{},customers:[],DomesticReceivableReport:report,DomesticDocuments:{issuer:{name:'Test'}},today:()=>dates.to,URL,location:{href:'https://example.test/domestic-sales'},
       value:id=>({'domestic-ar-report-range':'20260901-20260930','domestic-ar-report-scope':'all'}[id]||''),findCustomer:()=>null,
       showToast:s=>error=s,friendlyError:e=>e.message,esc:s=>s,setBusy(v){ctx.appBusy=v},openDomesticPrintWindow:()=>{opened++;return printWindow},
       supabaseClient:{from(){return{select(){return this},neq(){return this},lte(){return this},order(){return this}}}},
-      fetchPaged:async query=>{fetches++;query();if(fail)throw Error('network failed');return[row]},
+      fetchPaged:async query=>{fetches++;query();if(fail==='receivables')throw Error('network failed');return[row]},
+      loadDomesticCreditData:async()=>{if(fail==='credits')throw Error('credit network failed');return{notes:[],offsets:[]}},
       ReferenceSites:{...sites,readLinked:async(client,table)=>table==='domestic_sales'?[sale(row)]:[]}};
     vm.createContext(ctx);vm.runInContext(html.slice(html.indexOf('async function printDomesticArReport('),html.indexOf('function receivableStatus(')),ctx);
     await ctx.printDomesticArReport();assert.equal(ctx.appBusy,false);assert.equal(fetches,1);assert.equal(opened,1);

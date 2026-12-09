@@ -43,7 +43,7 @@
         group.adjustment+=adjustment;
         group.tax+=tax;
         if(!row.taxKnown&&amount!==0&&row.sourceType!=='opening')group.taxUnknown++;
-        if(row.sourceType!=='opening')group.count++;
+        if(row.sourceType!=='opening'&&row.counted!==false)group.count++;
         group.events.push({date:day,type:row.sourceType==='opening'?'初期残高':row.sourceType==='adjustment'?'調整':kind==='ar'?'請求':'仕入・請求',reference:row.reference||'',description:row.description||'',debit:amount,credit:0,order:0,id:row.id});
       }
     }

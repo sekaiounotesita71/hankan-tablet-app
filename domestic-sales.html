@@ -7,11 +7,12 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./app-nav.js?v=20260806-2" defer></script>
 <script src="./domestic-payment-model.js?v=20260918-1"></script>
-<script src="./domestic-documents.js?v=20261126-2"></script>
+<script src="./domestic-documents.js?v=20261209-1"></script>
+<script src="./domestic-credit-model.js?v=20261209-1"></script>
 <script src="./reference-sites.js?v=20260928-1"></script>
-<script src="./accounting-period-report.js?v=20261006-1"></script>
+<script src="./accounting-period-report.js?v=20261209-1"></script>
 <script src="./accounting-report-layout.js?v=20261106-1"></script>
-<script src="./domestic-receivable-report.js?v=20261106-1"></script>
+<script src="./domestic-receivable-report.js?v=20261209-1"></script>
 <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
 <script src="./domestic-delivery-export.js?v=20261130-1" defer></script>
 <script src="./domestic-delivery-export-app.js?v=20261130-2" defer></script>
@@ -57,6 +58,17 @@ label{display:grid;gap:5px;color:var(--muted);font-size:11px;font-weight:900}inp
 @media(max-width:620px){main{padding:9px 9px 28px}.entry-head,.filter-grid,.form-grid,.master-form,.closing-tools,.correction-head{grid-template-columns:1fr}.entry-head label:last-child,.filter-grid label:nth-child(4),.form-grid .full,.master-form .full,.closing-tools label:nth-child(3),.correction-head .full{grid-column:auto}.summary-grid,.closing-summary{grid-template-columns:1fr 1fr}.summary-item{min-width:105px}.status-message{display:none}.modal-overlay{padding:6px}.modal-shell{max-height:98vh}}
 @media(max-width:1000px){.closing-queue-tools,.closing-selection .closing-tools{grid-template-columns:1fr 1fr}.closing-selection .closing-tools label{grid-column:auto}.closing-queue-wrap{max-height:350px}}
 @media(max-width:620px){.closing-queue-tools{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.closing-selection .closing-tools{grid-template-columns:1fr}.closing-status-tabs button{padding:7px 10px}.closing-queue-wrap{max-height:310px}}
+.credit-dialog{width:min(760px,calc(100% - 20px));max-height:90vh;border:1px solid var(--line);border-radius:8px;padding:0;color:var(--text)}
+.credit-dialog::backdrop{background:#0006}
+.credit-dialog form{padding:14px}
+.credit-dialog .table-wrap{max-height:38vh;margin:10px 0}
+.credit-dialog .data-table{min-width:0;table-layout:fixed}
+.credit-dialog .data-table th,.credit-dialog .data-table td{overflow-wrap:anywhere;white-space:normal}
+.credit-dialog input[type=number]{width:100%;text-align:right}
+.credit-controls{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.credit-controls label:last-child{flex:1 1 210px}
+.credit-dialog summary{cursor:pointer;font-weight:700}
+.closing-summary{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 </style>
 <link rel="stylesheet" href="./app-nav.css?v=20260828-2">
 </head>
@@ -219,6 +231,7 @@ label{display:grid;gap:5px;color:var(--muted);font-size:11px;font-weight:900}inp
           <div class="summary-card"><span>前回繰越</span><b id="closing-carryover">0</b></div>
           <div class="summary-card"><span>今回売上</span><b id="closing-sales">0</b></div>
           <div class="summary-card"><span>期間内入金・手数料</span><b id="closing-payment">0</b></div>
+          <div class="summary-card"><span>赤伝控除</span><b id="closing-credit">0</b></div>
           <div class="summary-card"><span>今回ご請求額</span><b id="closing-total">0</b></div>
         </div>
         <div id="closing-state" class="closing-state">対象月・締め日・得意先を選択してください。</div>
@@ -318,6 +331,24 @@ label{display:grid;gap:5px;color:var(--muted);font-size:11px;font-weight:900}inp
   </section>
 </main>
 
+<dialog id="domestic-credit-dialog" class="credit-dialog" aria-labelledby="domestic-credit-title" oncancel="if(appBusy)event.preventDefault()">
+  <div class="modal-head"><span id="domestic-credit-title">国内売上の赤伝</span><button class="btn small" type="button" onclick="if(!appBusy)this.closest('dialog').close()">閉じる</button></div>
+  <form onsubmit="event.preventDefault();saveDomesticCredit()">
+    <p id="credit-source"></p>
+    <div class="credit-controls">
+      <label>返品・値引き日<input id="credit-date" type="date" required></label>
+      <label>区分<select id="credit-kind"><option value="return">返品</option><option value="discount">値引き</option></select></label>
+      <label>理由<input id="credit-reason" class="ime-ja" maxlength="500" required></label>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table"><colgroup><col><col style="width:15%"><col style="width:23%"><col style="width:26%"></colgroup><thead><tr><th>商品名</th><th>税率</th><th class="money">残り上限（税抜）</th><th class="money">赤伝額（税抜）</th></tr></thead><tbody id="credit-lines"></tbody></table>
+    </div>
+    <div class="toolbar"><span class="pill">赤伝合計（税込） <b id="credit-preview">0</b> 円</span><button id="credit-save" class="btn primary" type="submit">赤伝を登録</button></div>
+    <p id="credit-message" role="status" hidden></p>
+    <details id="credit-history"><summary>この売上の赤伝履歴</summary><div id="credit-history-rows"></div></details>
+  </form>
+</dialog>
+
 <div id="domestic-sale-correction-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="domestic-sale-correction-title">
   <div class="modal-shell">
     <div class="modal-head"><span id="domestic-sale-correction-title">国内売上の管理者修正</span><button class="btn small" type="button" onclick="closeDomesticSaleCorrection()">閉じる</button></div>
@@ -369,6 +400,7 @@ let salesRows=[];
 let receivableRows=[];
 let receivablePayments=[];
 let domesticClosingRows=[];
+let domesticCreditNotes=[],domesticCreditOffsets=[],domesticCreditTarget=null;
 let domesticClosingPreview=null;
 let domesticClosingDbReady=true;
 let domesticClosingLoaded=false;
@@ -897,12 +929,107 @@ function renderSalesReference(){
     const generated=row.source_type==="export_intermediary";
     const correctionButton=isAdmin()&&row.status==="confirmed"?`<button class="btn small" type="button" onclick="openDomesticSaleCorrection('${row.id}')">訂正</button>`:"";
     const cancelButton=isAdmin()&&row.status==="confirmed"?`<button class="btn small danger" type="button" onclick="cancelSale('${row.id}')">削除（取消）</button>`:"";
+    const creditButton=isAdmin()&&row.status==="confirmed"?`<button class="btn small" type="button" onclick="openDomesticCredit('${row.id}')">赤伝</button>`:"";
     const sourceBadge=generated?`<span class="status-chip confirmed" title="輸出作業から自動作成">輸出連動 ${esc(row.source_importer_code||"")}</span>`:"";
     const deliveryButton=row.status==="confirmed"?`<button class="btn small blue" type="button" onclick="printDomesticDeliveryNote('${row.id}')">納品書</button><button class="btn small" type="button" onclick="openDomesticDeliveryExport('${row.id}')">納品書データ</button>`:"";
-    return `<tr><td>${esc(row.sale_date)}</td><td>${esc(row.sale_no)}</td><td>${esc(row.customer_code)} ${esc(row.customer_name_snapshot)}</td><td class="money">${money(row.product_subtotal_8_jpy)}</td><td class="money">${money(row.product_subtotal_10_jpy)}</td><td class="money">${money(row.shipping_amount_jpy)}</td><td class="money">${money(row.tax_total_jpy)}</td><td class="money">${money(row.total_amount_jpy)}</td><td><span class="status-chip ${row.status}">${row.status==="cancelled"?"取消済":"確定"}</span>${sourceBadge}</td><td class="sale-actions"><div class="doc-actions"><button class="btn small" type="button" onclick="toggleSaleDetail('${row.id}')">${expanded?"閉じる":"明細"}</button>${deliveryButton}${correctionButton}${cancelButton}</div></td></tr>${detail}`;
+    return `<tr><td>${esc(row.sale_date)}</td><td>${esc(row.sale_no)}</td><td>${esc(row.customer_code)} ${esc(row.customer_name_snapshot)}</td><td class="money">${money(row.product_subtotal_8_jpy)}</td><td class="money">${money(row.product_subtotal_10_jpy)}</td><td class="money">${money(row.shipping_amount_jpy)}</td><td class="money">${money(row.tax_total_jpy)}</td><td class="money">${money(row.total_amount_jpy)}</td><td><span class="status-chip ${row.status}">${row.status==="cancelled"?"取消済":"確定"}</span>${sourceBadge}</td><td class="sale-actions"><div class="doc-actions"><button class="btn small" type="button" onclick="toggleSaleDetail('${row.id}')">${expanded?"閉じる":"明細"}</button>${deliveryButton}${creditButton}${correctionButton}${cancelButton}</div></td></tr>${detail}`;
   }).join("");
 }
 function toggleSaleDetail(id){expandedSales.has(id)?expandedSales.delete(id):expandedSales.add(id);renderSalesReference()}
+function domesticCreditMessage(message=""){
+  const box=document.getElementById("credit-message");
+  box.hidden=!message;box.textContent=message;
+}
+async function domesticCreditsForSale(saleId){
+  const notes=await fetchPaged(()=>supabaseClient.from("domestic_credit_notes").select("*").eq("sale_id",saleId).order("created_at").order("id")).catch(error=>{
+    if(error.code==="PGRST205"||error.code==="42P01")throw Error("赤伝登録用のデータベース更新が未反映です。");
+    throw error;
+  });
+  const offsets=await ReferenceSites.readLinked(supabaseClient,"domestic_credit_offsets","id,credit_id,amount_jpy,reversed_at","credit_id",notes.map(row=>row.id));
+  return{notes,offsets};
+}
+async function openDomesticCredit(saleId){
+  if(appBusy||!isAdmin())return;
+  setBusy(true,"元の売上と請求締めを確認しています。");
+  try{
+    const sale=await domesticSaleForDocument(saleId);
+    const [closings,data]=await Promise.all([
+      fetchPaged(()=>supabaseClient.from("domestic_billing_closings").select("id,invoice_no,snapshot").eq("customer_code",sale.customer_code)
+        .eq("status","closed").lte("period_from",sale.sale_date).gte("period_to",sale.sale_date).order("id")),
+      domesticCreditsForSale(saleId)
+    ]);
+    const original=closings.find(row=>row.snapshot?.charges?.some(charge=>charge.sale_id===sale.id));
+    if(!original||sale.status!=="confirmed")throw Error("請求締め済みの国内売上だけ赤伝を登録できます。");
+    domesticCreditTarget={sale,original,...data,request:null};
+    document.getElementById("credit-source").textContent=`${sale.customer_code} ${sale.customer_name_snapshot} ／ 納品書 ${sale.sale_no} ／ 元請求 ${original.invoice_no}`;
+    const date=document.getElementById("credit-date");
+    date.min=sale.sale_date;date.max=today();date.value=today();
+    document.getElementById("credit-kind").value="return";
+    document.getElementById("credit-reason").value="";
+    domesticCreditMessage();
+    renderDomesticCredit();
+    document.getElementById("domestic-credit-dialog").showModal();
+  }catch(error){showToast(friendlyError(error),true)}finally{setBusy(false)}
+}
+function renderDomesticCredit(){
+  const {sale,notes,offsets}=domesticCreditTarget,used=new Map(),applied=new Map();
+  for(const note of notes)if(!note.voided_at)for(const line of note.lines){
+    used.set(line.sale_line_id,(used.get(line.sale_line_id)||0)+Number(line.amount_jpy));
+  }
+  for(const row of offsets)if(!row.reversed_at)applied.set(row.credit_id,(applied.get(row.credit_id)||0)+Number(row.amount_jpy));
+  document.getElementById("credit-lines").innerHTML=sale.lines.map(line=>{
+    const remaining=Math.max(0,Math.floor(Number(line.net_amount_jpy)-(used.get(line.id)||0)));
+    return `<tr><td>${esc(line.product_name_snapshot)}</td><td>${esc(line.tax_rate)}%</td><td class="money">${money(remaining)}</td><td><input type="number" min="0" max="${remaining}" step="1" inputmode="numeric" data-id="${esc(line.id)}" data-rate="${esc(line.tax_rate)}" aria-label="${esc(line.product_name_snapshot)}の赤伝額" oninput="refreshDomesticCreditAmount()" ${remaining===0?"disabled":""}></td></tr>`;
+  }).join("")||'<tr><td colspan="4">対象商品明細がありません。</td></tr>';
+  document.getElementById("credit-history").open=notes.length>0;
+  document.getElementById("credit-history-rows").innerHTML=notes.map(note=>{
+    const amount=applied.get(note.id)||0;
+    const state=note.voided_at?"取消済":amount===Number(note.gross_jpy)?"控除済":amount?`一部控除済・未控除 ${money(note.gross_jpy-amount)}円`:"控除待ち";
+    return `<p>${esc(note.credit_no)} ／ ${esc(note.credit_date)} ／ ${note.kind==="return"?"返品":"値引き"} ${money(note.gross_jpy)}円 ／ ${esc(state)}<br>${esc(note.reason)} ${!amount&&!note.voided_at?`<button class="btn small danger" type="button" onclick="voidDomesticCredit('${note.id}')">取消</button>`:""}</p>`;
+  }).join("")||'<p>赤伝の登録はありません。</p>';
+  refreshDomesticCreditAmount();
+}
+function refreshDomesticCreditAmount(){
+  const bases={8:0,10:0};
+  const inputs=[...document.querySelectorAll("#credit-lines input")];
+  for(const input of inputs)bases[input.dataset.rate]+=Number(input.value||0);
+  const total=bases[8]+bases[10]+Math.floor(bases[8]*8/100)+Math.floor(bases[10]*10/100);
+  document.getElementById("credit-preview").textContent=money(total);
+  document.getElementById("credit-save").disabled=!inputs.some(input=>Number(input.value)>0)||inputs.some(input=>!input.validity.valid);
+}
+async function saveDomesticCredit(){
+  if(appBusy||!domesticCreditTarget||!isAdmin())return;
+  const target=domesticCreditTarget;
+  const lines=[...document.querySelectorAll("#credit-lines input")].filter(input=>Number(input.value)>0)
+    .map(input=>({sale_line_id:input.dataset.id,amount_jpy:Number(input.value)}));
+  const params={p_sale_id:target.sale.id,p_credit_date:value("credit-date"),p_kind:value("credit-kind"),
+    p_reason:value("credit-reason").trim(),p_lines:lines};
+  if(!params.p_reason||!lines.length)return domesticCreditMessage("理由と赤伝額を入力してください。");
+  const fingerprint=JSON.stringify(params);
+  if(target.request?.fingerprint!==fingerprint)target.request={fingerprint,id:newId()};
+  setBusy(true,"赤伝を登録しています。");
+  document.getElementById("credit-save").disabled=true;
+  try{
+    const {data,error}=await supabaseClient.rpc("register_domestic_credit",{...params,p_id:target.request.id});
+    if(error)throw error;
+    invalidateDomesticReceivables();
+    if(!target.notes.some(row=>row.id===data.id))target.notes.push(data);
+    renderDomesticCredit();
+    domesticCreditMessage(`${data.credit_no} を登録しました。 ${data.eligible_from} 以降の請求締めから控除対象です。`);
+  }catch(error){domesticCreditMessage(friendlyError(error))}finally{setBusy(false);refreshDomesticCreditAmount()}
+}
+async function voidDomesticCredit(id){
+  if(appBusy||!isAdmin()||!domesticCreditTarget||!confirm("未控除の赤伝を取り消しますか？"))return;
+  setBusy(true,"赤伝を取り消しています。");
+  try{
+    const {error}=await supabaseClient.rpc("void_domestic_credit",{p_id:id});
+    if(error)throw error;
+    invalidateDomesticReceivables();
+    Object.assign(domesticCreditTarget,await domesticCreditsForSale(domesticCreditTarget.sale.id));
+    renderDomesticCredit();
+    domesticCreditMessage("赤伝を取り消しました。");
+  }catch(error){domesticCreditMessage(friendlyError(error))}finally{setBusy(false)}
+}
 function openDomesticSaleCorrection(id){
   if(!isAdmin())return showToast("確定済み売上を修正できるのは管理者のみです。",true);
   const row=salesRows.find(item=>item.id===id);
@@ -1058,10 +1185,20 @@ async function cancelSale(id){
 
 function invalidateDomesticReceivables(){
   receivableRows=[];receivablePayments=[];domesticClosingRows=[];
+  domesticCreditNotes=[];domesticCreditOffsets=[];
   domesticClosingLoaded=false;domesticClosingLoadError="";domesticClosingQueueCache=null;domesticClosingPreview=null;
   selectedReceivable=null;selectedDomesticClosingId=null;
 }
 
+async function loadDomesticCreditData(){
+  const notes=await fetchPaged(()=>supabaseClient.from("domestic_credit_notes").select("id,credit_no,credit_date,eligible_from,kind,customer_code,original_invoice_no,original_sale_no,gross_jpy,voided_at").order("id")).catch(error=>{
+    if(error.code==="PGRST205"||error.code==="42P01")return null;
+    throw error;
+  });
+  if(!notes)return null;
+  const offsets=await fetchPaged(()=>supabaseClient.from("domestic_credit_offsets").select("*").is("reversed_at",null).order("id"));
+  return{notes,offsets};
+}
 async function loadReceivables(){
   if(!currentUser)return;
   domesticClosingLoaded=false;
@@ -1070,15 +1207,19 @@ async function loadReceivables(){
   refreshDomesticClosingPreview();
   setBusy(true,"国内売掛を読み込んでいます。");
   try{
-    const [receivables,payments,closingsResult]=await Promise.all([
+    const [receivables,payments,closingsResult,credit]=await Promise.all([
       fetchPaged(()=>supabaseClient.from("domestic_receivables").select("*").order("invoice_date",{ascending:false}).order("created_at",{ascending:false}).order("id")),
       fetchPaged(()=>supabaseClient.from("domestic_receivable_payments").select("*").order("payment_date",{ascending:false}).order("created_at",{ascending:false}).order("id")),
-      fetchPaged(()=>supabaseClient.from("domestic_billing_closings").select("*").order("period_to",{ascending:false}).order("id")).then(data=>({data,error:null})).catch(error=>({data:[],error}))
+      fetchPaged(()=>supabaseClient.from("domestic_billing_closings").select("*").order("period_to",{ascending:false}).order("id")).then(data=>({data,error:null})).catch(error=>({data:[],error})),
+      loadDomesticCreditData()
     ]);
     receivableRows=await ReferenceSites.domesticReceivables(supabaseClient,receivables);
     receivablePayments=payments;
     domesticClosingDbReady=!closingsResult.error;
     domesticClosingRows=closingsResult.error?[]:(closingsResult.data||[]);
+    if(!credit&&domesticClosingRows.some(row=>row.status==="closed"&&row.snapshot?.credits?.length))throw Error("赤伝控除を読み込めません。再読込してください。");
+    domesticCreditNotes=credit?.notes||[];
+    domesticCreditOffsets=credit?.offsets||[];
     domesticClosingLoaded=true;
     domesticClosingQueueCache=null;
     renderReceivables();
@@ -1120,7 +1261,8 @@ async function printDomesticArReport(detail=false){
     if(!selected.length)throw Error("対象期間に残高または取引がありません。");
     const payments=await ReferenceSites.readLinked(supabaseClient,"domestic_receivable_payments","id,receivable_id,payment_date,amount_jpy,cash_amount_jpy,bank_fee_jpy,reference_no","receivable_id",selected.map(row=>row.id));
     const sales=await ReferenceSites.readLinked(supabaseClient,"domestic_sales","id,sale_no,sale_date,customer_code,status,total_net_jpy,tax_total_jpy,total_amount_jpy","id",selected.map(row=>row.sale_id));
-    const report=DomesticReceivableReport.build({...options,receivables:located,closings,payments,sales,customers});
+    const credit=await loadDomesticCreditData();
+    const report=DomesticReceivableReport.build({...options,receivables:located,closings,payments,sales,customers,creditOffsets:credit?.offsets,credits:credit?.notes});
     const doc=DomesticReceivableReport.document(report,{detail,company:DomesticDocuments.issuer.name,issuedAt:today(),logoUrl:new URL("./yumirume-logo.jpg",location.href).href});
     reportWindow.document.open();
     reportWindow.document.write(doc.html);
@@ -1128,6 +1270,9 @@ async function printDomesticArReport(detail=false){
   }catch(error){reportWindow.close();showToast(friendlyError(error),true)}finally{setBusy(false)}
 }
 function receivableStatus(row){
+  const hasCredit=Number(row.amount_jpy)-Number(row.paid_amount_jpy)-Number(row.balance_jpy)>.005;
+  if(hasCredit&&row.status==="paid")return{key:"paid",label:"消込済"};
+  if(hasCredit&&row.status==="partial")return{key:"partial",label:"一部消込"};
   if(row.status==="unpaid"&&row.due_date&&row.due_date<today())return{key:"overdue",label:"期限超過"};
   return{key:row.status,label:{unpaid:"未入金",partial:"一部入金",paid:"入金済",cancelled:"取消済"}[row.status]||row.status};
 }
@@ -1169,14 +1314,15 @@ function renderReceivables(){
   });
   const active=rows.filter(row=>row.status!=="cancelled");
   document.getElementById("ar-billed").textContent=money(active.reduce((sum,row)=>sum+Number(row.amount_jpy||0),0));
-  document.getElementById("ar-paid").textContent=money(active.reduce((sum,row)=>sum+Number(row.paid_amount_jpy||0),0));
+  document.getElementById("ar-paid").textContent=money(active.reduce((sum,row)=>sum+Number(row.amount_jpy||0)-Number(row.balance_jpy||0),0));
   document.getElementById("ar-balance").textContent=money(active.reduce((sum,row)=>sum+Number(row.balance_jpy||0),0));
   const body=document.getElementById("ar-body");
   if(!rows.length){body.innerHTML='<tr><td colspan="9" class="empty">該当する売掛はありません。</td></tr>';return}
   body.innerHTML=rows.map(row=>{
     const status=receivableStatus(row);
     const selected=selectedReceivable?.id===row.id?" selected":"";
-    return `<tr class="${selected}"><td>${esc(row.invoice_date)}</td><td>${esc(row.customer_code)} ${esc(row.customer_name_snapshot)}</td><td>${row.source_type==="opening"?"開始残高":"売上"}</td><td>${esc(row.due_date||"")}</td><td class="money">${money(row.amount_jpy)}</td><td class="money">${money(row.paid_amount_jpy)}</td><td class="money">${money(row.balance_jpy)}</td><td><span class="status-chip ${status.key}">${status.label}</span></td><td><button class="btn small" type="button"${Number(row.balance_jpy)<=0||row.status==="cancelled"?" disabled":""} onclick="selectReceivable('${row.id}')">入金</button></td></tr>`;
+    const settled=row.status==="cancelled"?Number(row.paid_amount_jpy):Number(row.amount_jpy)-Number(row.balance_jpy);
+    return `<tr class="${selected}"><td>${esc(row.invoice_date)}</td><td>${esc(row.customer_code)} ${esc(row.customer_name_snapshot)}</td><td>${row.source_type==="opening"?"開始残高":"売上"}</td><td>${esc(row.due_date||"")}</td><td class="money">${money(row.amount_jpy)}</td><td class="money">${money(settled)}</td><td class="money">${money(row.balance_jpy)}</td><td><span class="status-chip ${status.key}">${status.label}</span></td><td><button class="btn small" type="button"${Number(row.balance_jpy)<=0||row.status==="cancelled"?" disabled":""} onclick="selectReceivable('${row.id}')">入金</button></td></tr>`;
   }).join("");
 }
 async function selectReceivable(id){
@@ -1337,10 +1483,15 @@ function domesticClosingSnapshot(customerCode,range,index=null){
   const beforePayments=customerPayments.filter(row=>String(row.payment_date||"")<range.from).reduce((sum,row)=>sum+Number(row.amount_jpy||0),0);
   const charges=records.filter(row=>String(row.invoice_date||"")>=range.from&&String(row.invoice_date||"")<=range.to).sort((a,b)=>String(a.invoice_date).localeCompare(String(b.invoice_date)));
   const payments=customerPayments.filter(row=>String(row.payment_date||"")>=range.from&&String(row.payment_date||"")<=range.to).sort((a,b)=>String(a.payment_date).localeCompare(String(b.payment_date)));
-  const carryover=Math.round(beforeCharges-beforePayments);
+  const notes=index?(index.credits.get(customerCode)||[]):domesticCreditNotes.filter(row=>row.customer_code===customerCode);
+  const offsets=index?(index.offsets.get(customerCode)||[]):domesticCreditOffsets.filter(row=>recordIds.has(row.receivable_id));
+  const prior=offsets.filter(row=>!row.reversed_at&&row.applied_date<range.from).reduce((sum,row)=>sum+Number(row.amount_jpy),0);
+  const carryover=Math.round(beforeCharges-beforePayments-prior);
   const sales=Math.round(charges.reduce((sum,row)=>sum+Number(row.amount_jpy||0),0));
   const payment=Math.round(payments.reduce((sum,row)=>sum+Number(row.amount_jpy||0),0));
-  return{range,charges,payments,carryover,sales,payment,total:Math.round(carryover+sales-payment)};
+  const open=records.filter(row=>row.invoice_date<=range.to).reduce((sum,row)=>sum+Math.floor(Number(row.balance_jpy||0)),0);
+  const credit=DomesticCredits.plan(notes,offsets,range,Math.min(open,carryover+sales-payment));
+  return{range,charges,payments,carryover,sales,payment,credit,total:carryover+sales-payment-credit.applied};
 }
 function domesticClosingCalculation(customer=findCustomer(value("closing-customer")),month=value("closing-month"),requestedDay=Number(value("closing-day")),index=null){
   if(!customer||!month||!domesticClosingDays(customer).includes(requestedDay))return{error:"対象月・締め日・得意先を選択してください。"};
@@ -1363,13 +1514,13 @@ function domesticClosingCalculation(customer=findCustomer(value("closing-custome
     const previousFrom=cycleIndex===1?domesticMonthDay(month,1):domesticShiftDate(domesticMonthDay(month,days[cycleIndex-2]),1);
     const previousSnapshot=domesticClosingSnapshot(customer.customer_code,{from:previousFrom,to:previousTo},index);
     const previousClosed=customerClosings.some(row=>row.status==="closed"&&row.period_to===previousTo);
-    if(!previousClosed&&(previousSnapshot.charges.length||previousSnapshot.payments.length||Math.abs(previousSnapshot.carryover)>.5))prerequisiteError=`先に同月${days[cycleIndex-1]}日締めを完了してください。`;
+    if(!previousClosed&&domesticClosingHasActivity(previousSnapshot))prerequisiteError=`先に同月${days[cycleIndex-1]}日締めを完了してください。`;
   }
   return{error:prerequisiteError,customer,month,closingDay:requestedDay,range,dueDate,existing,snapshot:domesticClosingSnapshot(customer.customer_code,range,index)};
 }
-function domesticClosingHasActivity(snapshot){return !!(snapshot&&(snapshot.charges.length||snapshot.payments.length||Math.abs(snapshot.carryover)>.5))}
+function domesticClosingHasActivity(snapshot){return !!(snapshot&&(snapshot.charges.length||snapshot.payments.length||snapshot.credit?.applied||Math.abs(snapshot.carryover)>.5))}
 function domesticClosingIndex(){
-  const index={receivables:new Map(),payments:new Map(),closings:new Map(),customers:new Map(customers.map(row=>[row.customer_code,row]))};
+  const index={receivables:new Map(),payments:new Map(),credits:new Map(),offsets:new Map(),closings:new Map(),customers:new Map(customers.map(row=>[row.customer_code,row]))};
   const customerByRecord=new Map();
   const add=(map,key,row)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(row)};
   for(const row of receivableRows){
@@ -1379,6 +1530,8 @@ function domesticClosingIndex(){
     if(!index.customers.has(row.customer_code))index.customers.set(row.customer_code,{customer_code:row.customer_code,customer_name:row.customer_name_snapshot||row.customer_code,active:false,missing:true});
   }
   for(const row of receivablePayments){const code=customerByRecord.get(row.receivable_id);if(code)add(index.payments,code,row)}
+  for(const row of domesticCreditNotes)add(index.credits,row.customer_code,row);
+  for(const row of domesticCreditOffsets){const code=customerByRecord.get(row.receivable_id);if(code)add(index.offsets,code,row)}
   for(const row of domesticClosingRows){
     add(index.closings,row.customer_code,row);
     if(!index.customers.has(row.customer_code))index.customers.set(row.customer_code,{customer_code:row.customer_code,customer_name:row.customer_name_snapshot||row.customer_code,active:false,missing:true});
@@ -1497,10 +1650,13 @@ function renderDomesticClosingQueue(){
 function refreshDomesticClosingPreview(){
   const calculation=domesticClosingCalculation();
   domesticClosingPreview=calculation.error?null:calculation;
-  const snapshot=calculation.snapshot||{carryover:0,sales:0,payment:0,total:0};
+  const saved=calculation.existing;
+  const snapshot=saved?{carryover:saved.carryover_amount_jpy,sales:saved.sales_amount_jpy,payment:saved.payment_amount_jpy,total:saved.billing_amount_jpy,
+    credit:{applied:(saved.snapshot?.credits||[]).reduce((sum,row)=>sum+Number(row.amount_jpy),0)}}:calculation.snapshot||{carryover:0,sales:0,payment:0,total:0};
   document.getElementById("closing-carryover").textContent=money(snapshot.carryover);
   document.getElementById("closing-sales").textContent=money(snapshot.sales);
   document.getElementById("closing-payment").textContent=money(snapshot.payment);
+  document.getElementById("closing-credit").textContent=money(snapshot.credit?.applied||0);
   document.getElementById("closing-total").textContent=money(snapshot.total);
   const state=document.getElementById("closing-state");
   const button=document.getElementById("close-billing-button");
@@ -1511,7 +1667,8 @@ function refreshDomesticClosingPreview(){
   if(calculation.existing){state.textContent=`${calculation.range.from} ～ ${calculation.range.to} は締め済みです。履歴から請求書を再発行できます。`;button.disabled=true;return}
   if(!calculation.customer.active){state.textContent="有効な国内得意先を選択してください。";button.disabled=true;return}
   const hasActivity=domesticClosingHasActivity(calculation.snapshot);
-  state.textContent=`${calculation.range.from} ～ ${calculation.range.to}／支払期限 ${calculation.dueDate}／売上 ${calculation.snapshot.charges.length}件・入金 ${calculation.snapshot.payments.length}件`;
+  state.textContent=`${calculation.range.from} ～ ${calculation.range.to}／支払期限 ${calculation.dueDate}／売上 ${snapshot.charges.length}件・入金 ${snapshot.payments.length}件`+
+    (snapshot.credit?.pending?`／次回以降へ繰越す赤伝 ${money(snapshot.credit.pending)}円`:"");
   button.disabled=!hasActivity;
 }
 function domesticClosingPayload(snapshot){
@@ -1519,6 +1676,7 @@ function domesticClosingPayload(snapshot){
     range:snapshot.range,
     charges:snapshot.charges.map(row=>({id:row.id,sale_id:row.sale_id,source_type:row.source_type,invoice_date:row.invoice_date,amount_jpy:row.amount_jpy,memo:row.memo})),
     payments:snapshot.payments.map(row=>({id:row.id,receivable_id:row.receivable_id,payment_date:row.payment_date,amount_jpy:row.amount_jpy,reference_no:row.reference_no})),
+    credits:snapshot.credit?.entries||[],
     carryover:snapshot.carryover,sales:snapshot.sales,payment:snapshot.payment,total:snapshot.total
   };
 }

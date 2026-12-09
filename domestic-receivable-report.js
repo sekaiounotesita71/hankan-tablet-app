@@ -46,8 +46,17 @@
       }else if(inPeriod&&row.source_type!=='opening')throw Error('売上との紐づけがない明細があります。税内訳を確認してください。');
       return {id:row.id,key:row.customer_code,code:row.customer_code,name:identities.get(row.customer_code)||row.customer_name_snapshot||row.customer_code,date:row.invoice_date,amount:gross,tax,taxKnown:true,sourceType:row.source_type,reference:sale?.sale_no||'',description:row.source_type==='opening'?'初期残高':row._referenceSite?sites.label(row):'国内売上'};
     });
-    const ids=new Set(rows.map(row=>row.id));
-    const payments=(options.payments||[]).filter(row=>ids.has(row.receivable_id)&&period.date(row.payment_date)<=options.range.to).map(row=>{
+    const byId=new Map(records.map(row=>[row.id,row]));
+    const credits=new Map((options.credits||[]).map(row=>[row.id,row]));
+    for(const offset of options.creditOffsets||[]){
+      const source=byId.get(offset.receivable_id);
+      if(!source||offset.reversed_at||period.date(offset.applied_date)>options.range.to)continue;
+      const note=credits.get(offset.credit_id);
+      if(!note||note.customer_code!==source.code||note.voided_at)throw Error('赤伝控除の対象を確認できません。再読込してください。');
+      records.push({...source,id:`credit:${offset.id}`,date:offset.applied_date,amount:-amount(offset.amount_jpy,'赤伝控除額'),
+        tax:0,sourceType:'adjustment',reference:note.credit_no,description:'赤伝控除',counted:false});
+    }
+    const payments=(options.payments||[]).filter(row=>byId.has(row.receivable_id)&&period.date(row.payment_date)<=options.range.to).map(row=>{
       const settled=amount(row.amount_jpy,'入金消込額');
       // Legacy payments settled cash only; grouped payments store cash + fee in amount_jpy.
       const cash=row.cash_amount_jpy==null?settled:amount(row.cash_amount_jpy,'入金額');
@@ -83,7 +92,7 @@
       subtitle='得意先別 期間残高一覧（送料を含む）';
       headers=[{label:'コード',width:'16mm'},{label:'得意先名',width:'68mm'},
         {label:'期首残高\n当期売上額（税抜）',className:'money'},{label:'入金額\n調整・初期登録',className:'money'},
-        {label:'手数料消込\n消費税',className:'money'},{label:'差引繰越\n当期売上合計（税込）',className:'money'},
+        {label:'手数料消込\n消費税',className:'money'},{label:'差引繰越\n当期売上・調整計（税込）',className:'money'},
         {label:'伝票数\n期末売掛残高（税込）',className:'money'}];
       rows=[...report.items.map(itemRow),{total:true,cells:itemRow(total)}];
     }
