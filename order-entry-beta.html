@@ -137,6 +137,7 @@ main{padding:12px;max-width:1480px;margin:0 auto}.layout{display:grid;grid-templ
 }
 @media(max-width:1100px){.advance-entry-row{grid-template-columns:78px repeat(3,minmax(0,1fr));grid-template-areas:"meta product product scope" "meta quantity price totals" "meta memo memo tools"}.advance-entry-tools{flex-direction:row;flex-wrap:wrap;align-items:center}.advance-entry-tools .advance-row-actions{width:100%}.advance-entry-head{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:640px){.advance-entry-head{grid-template-columns:repeat(2,minmax(0,1fr))}.advance-entry-row{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"meta tools" "product product" "scope quantity" "price totals" "memo memo";padding:9px;gap:8px}.advance-entry-meta b{display:inline-block;margin:0 8px 0 0}.advance-entry-meta .source-dates{display:inline-block}.advance-entry-note{grid-template-columns:minmax(0,1fr);gap:3px}.advance-master-tools{border-left:0;padding-left:0;width:100%}.advance-entry-hint{width:100%;margin-left:0}}
+.auth-gate{overflow:auto;align-items:safe center}
 </style>
 <link rel="stylesheet" href="./app-nav.css?v=20260828-2">
 </head>
@@ -160,7 +161,8 @@ main{padding:12px;max-width:1480px;margin:0 auto}.layout{display:grid;grid-templ
         <label>確認<input id="new-login-password-confirm" type="password" autocomplete="new-password" minlength="10" required></label>
         <button class="btn primary auth-primary" type="submit">パスワードを保存</button>
       </form>
-      <div id="login-state" class="auth-message">認証状態を確認しています。</div>
+      <div id="login-state" class="auth-message" role="status">認証状態を確認しています。</div>
+      <button class="auth-text-button" type="button" onclick="retryOrderEntrySession()">接続を再確認</button>
     </div>
   </div>
 </div>
@@ -828,7 +830,7 @@ main{padding:12px;max-width:1480px;margin:0 auto}.layout{display:grid;grid-templ
         <label>検索<input id="purchase-filter-search" autocomplete="off" placeholder="商品コード・商品名・伝票番号・メモ" oninput="purchaseRefResetPage();renderPurchaseReceipts()"></label>
         <button class="btn" type="button" onclick="loadPurchaseReceipts()">仕入読込</button>
         <button class="btn primary" type="button" onclick="exportPurchaseReferenceExcel()">Excel出力</button>
-        <span id="purchase-state" class="pill warn">未読込</span>
+        <span id="purchase-state" class="pill warn" role="status">未読込</span>
       </div>
       <div class="purchase-range-presets" aria-label="仕入期間の選択">
         <button class="small active" type="button" data-purchase-period="recent" onclick="setPurchaseReferencePeriod('recent')">直近31日</button>
@@ -1524,6 +1526,8 @@ let quickProductCodeCandidatesOpen=false;
 let supabaseClient=null;
 let currentUser=null;
 let currentUserRole="user";
+let orderAuthRevision=0;
+let orderSessionFlight=null;
 const authCallbackType=()=>/(?:^|&)type=(?:invite|recovery)(?:&|$)/i.test(String(location.hash||"").replace(/^#/,""));
 let authPasswordSetupMode=new URLSearchParams(location.search).has("setup")||new URLSearchParams(location.search).has("reset")||authCallbackType();
 let managedUsers=[];
@@ -1541,6 +1545,8 @@ let activeSupplierReviewKey="__all__";
 let supplierReviewTabScrollLeft=0;
 let externalAssignments=[];
 let purchaseReceipts=[];
+let purchaseReferenceFlight=null;
+let purchaseReferenceNeedsRetry=false;
 let purchaseReferencePage=1;
 const PURCHASE_REFERENCE_PAGE_SIZE=50;
 let advancePurchaseRows=[];
@@ -1682,39 +1688,87 @@ function setAppBusy(active,message="受注を確定しています。画面を�
   if(confirmButton)confirmButton.disabled=appBusy;
   document.body.classList.toggle("app-busy-active",appBusy);
 }
+function applyOrderEntryAuthUser(user){
+  if((currentUser?.id||"")!==(user?.id||"")){
+    orderAuthRevision++;
+    dbReady=false;
+    currentUserRole="user";
+    if(currentUser)resetPurchaseReferenceSession();
+  }
+  currentUser=user;
+}
 function initSupabase(){
   if(supabaseClient)return supabaseClient;
   if(!window.supabase){
     setDbStatus("DB未読込");
-    currentUser=null;
     updateAuthStatus();
     setLoginState("認証サービスを読み込めません。ネット接続を確認してください。","error");
     return null;
   }
   supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
-  supabaseClient.auth.getSession().then(({data})=>{
-    currentUser=data.session?.user||null;
-    updateAuthStatus();
-    loadCurrentUserRole();
-    renderReportFilterCount();
-  });
   supabaseClient.auth.onAuthStateChange((event,session)=>{
-    currentUser=session?.user||null;
+    if(event==="SIGNED_OUT"&&!currentUser){
+      orderAuthRevision++;
+      resetPurchaseReferenceSession();
+    }
+    applyOrderEntryAuthUser(session?.user||null);
     if(event==="PASSWORD_RECOVERY"||authCallbackType())authPasswordSetupMode=true;
     updateAuthStatus();
-    setTimeout(()=>loadCurrentUserRole(),0);
-    renderReportFilterCount();
-    if(currentUser)loadDbData();
+    const revision=orderAuthRevision;
+    // Supabase can hold the authentication lock during this notification.
+    setTimeout(()=>{
+      if(revision!==orderAuthRevision)return;
+      loadCurrentUserRole();
+      renderReportFilterCount();
+      if(currentUser){loadDbData();resumePurchaseReference()}
+      else setDbStatus("DB未ログイン");
+    },0);
   });
   return supabaseClient;
 }
+function orderEntryWithDeadline(work,ms,message){
+  let timer;
+  return Promise.race([
+    work,
+    new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(message)),ms)})
+  ]).finally(()=>clearTimeout(timer));
+}
+function readOrderEntrySession(client){
+  if(!client)return Promise.reject(new Error("認証サービスを読み込めません。ネット接続を確認してください。"));
+  const revision=orderAuthRevision;
+  if(orderSessionFlight?.revision===revision)return orderSessionFlight.promise;
+  const flight={revision,promise:null};
+  flight.promise=orderEntryWithDeadline(Promise.resolve().then(()=>client.auth.getSession()),12000,
+    "ログイン状態を確認できませんでした。通信を確認して再試行してください。").then(({data,error})=>{
+    if(revision!==orderAuthRevision)return currentUser;
+    if(error)throw error;
+    applyOrderEntryAuthUser(data?.session?.user||null);
+    updateAuthStatus();
+    return currentUser;
+  }).catch(error=>{
+    if(revision!==orderAuthRevision)return currentUser;
+    throw error;
+  }).finally(()=>{if(orderSessionFlight===flight)orderSessionFlight=null});
+  orderSessionFlight=flight;
+  return flight.promise;
+}
 async function ensureCurrentUser(){
-  const client=initSupabase();
-  if(!client)return null;
-  const {data}=await client.auth.getSession();
-  currentUser=data.session?.user||null;
-  updateAuthStatus();
-  return currentUser;
+  try{return await readOrderEntrySession(initSupabase())}
+  catch(error){
+    if(!currentUser){updateAuthStatus();setLoginState(authErrorText(error),"error")}
+    return null;
+  }
+}
+async function retryOrderEntrySession(){
+  setLoginState("ログイン状態を確認しています。");
+  try{
+    const user=await readOrderEntrySession(initSupabase());
+    if(user){
+      loadCurrentUserRole();
+      loadDbData();
+      resumePurchaseReference();
+    }
+  }catch(error){setLoginState(authErrorText(error),"error")}
 }
 async function signInSupabase(event){
   event?.preventDefault?.();
@@ -1761,7 +1815,7 @@ async function signOutSupabase(){
   const client=initSupabase();
   if(!client)return;
   await client.auth.signOut();
-  currentUser=null;
+  applyOrderEntryAuthUser(null);
   currentUserRole="user";
   managedUsers=[];
   selectedManagedUserId="";
@@ -1772,12 +1826,16 @@ async function signOutSupabase(){
 }
 function currentUserIsAdmin(){return currentUserRole==="admin"}
 async function loadCurrentUserRole(){
+  const revision=orderAuthRevision;
+  const previousRole=currentUserRole;
   currentUserRole="user";
   if(!supabaseClient||!currentUser){updateAuthStatus();updateAdminOnlyVisibility();renderMasters();return}
   try{
     const {data,error}=await supabaseClient.from("user_roles").select("role").eq("user_id",currentUser.id).maybeSingle();
+    if(revision!==orderAuthRevision)return;
     if(!error&&data?.role)currentUserRole=data.role;
   }catch(e){}
+  if(revision!==orderAuthRevision)return;
   updateAuthStatus();
   updateAdminOnlyVisibility();
   await redirectPartnerUserIfNeeded();
@@ -1785,6 +1843,8 @@ async function loadCurrentUserRole(){
   renderMasters();
   renderClosingHistory();
   renderSalesReferenceBoard();
+  if(currentUserRole!==previousRole&&purchaseReceipts.length&&!purchaseReferenceNeedsRetry&&!purchaseReferenceFlight
+    &&document.querySelector('[data-workspace-panel="purchases"].active'))renderPurchaseReceipts();
   if(currentUserIsAdmin()&&document.querySelector('[data-workspace-panel="users"].active'))loadManagedUsers();
 }
 function updateAdminOnlyVisibility(){
@@ -2606,15 +2666,17 @@ async function loadDbData(){
   if(dbLoadInFlight)return;
   const client=initSupabase();
   if(!client)return;
-  const user=await ensureCurrentUser();
-  if(!user){
-    dbReady=false;
-    setDbStatus("DB未ログイン");
-    return;
-  }
   dbLoadInFlight=true;
-  setDbStatus("DB読込中");
+  let revision=orderAuthRevision;
   try{
+    const user=await ensureCurrentUser();
+    if(!user){
+      dbReady=false;
+      setDbStatus(currentUser?"DB接続未確認":"DB未ログイン");
+      return;
+    }
+    revision=orderAuthRevision;
+    setDbStatus("DB読込中");
     await loadMastersFromDb();
     try{
       await loadSharedLineDictionaryFromDb();
@@ -2631,10 +2693,12 @@ async function loadDbData(){
       if(pendingState)pendingState.textContent=pendingDbErrorMessage(pendingError)+" ローカル保存を表示します。";
       console.warn(pendingDbErrorMessage(pendingError),pendingError);
     }
+    if(revision!==orderAuthRevision)return;
     dbReady=true;
     setDbStatus("DB接続中","ok");
     if(document.querySelector('[data-workspace-panel="purchase-entry"].active'))refreshAdvancePurchaseSourceDates();
     await loadProductGuideTemplates();
+    if(revision!==orderAuthRevision)return;
     refreshCustomerLists();
     refreshImporterLists();
     refreshProductLists();
@@ -2644,11 +2708,13 @@ async function loadDbData(){
     renderMasters();
     if(document.querySelector('[data-workspace-panel="supplier-board"].active'))await loadSupplierReviewBoard();
   }catch(error){
+    if(revision!==orderAuthRevision)return;
     dbReady=false;
     setDbStatus("DB未設定");
     console.warn(dbErrorMessage(error),error);
   }finally{
     dbLoadInFlight=false;
+    if(revision!==orderAuthRevision&&currentUser&&!dbReady)setTimeout(()=>loadDbData(),0);
   }
 }
 function loadConfirmedBatches(){
@@ -9612,19 +9678,16 @@ async function loadSupplierReviewBoard(){
     // This board needs a valid session, not the unrelated full order/master preload.
     const client=initSupabase();
     if(!client)throw new Error("認証サービスを読み込めません。ネット接続を確認して「一覧更新」を押してください。");
-    const {data:authData,error:authError}=await client.auth.getSession();
+    const user=await readOrderEntrySession(client);
     if(request!==supplierReviewLoadRequest)return;
-    if(authError)throw authError;
-    currentUser=authData?.session?.user||null;
-    updateAuthStatus();
-    if(!currentUser){
+    if(!user){
       supplierReviewRows=[];supplierReviewGroups=[];
       if(tabs)tabs.innerHTML="";
       if(summary)summary.innerHTML='<span class="pill warn">ログイン後に利用できます</span>';
       if(host)host.innerHTML='<div class="sales-empty">ログイン後に「一覧更新」を押してください。</div>';
       return;
     }
-    requestUserId=currentUser.id;
+    requestUserId=user.id;
     if(summary)summary.innerHTML='<span class="pill warn">読込中...</span>';
     const {data,error}=await client.rpc("list_order_supplier_review",{p_order_date:orderDate,p_only_unordered:onlyUnordered});
     if(request!==supplierReviewLoadRequest||currentUser?.id!==requestUserId)return;
@@ -11360,36 +11423,87 @@ function purchaseRefStatusHtml(rows){
   const body=groups.length?groups.map(row=>`<div class="purchase-status-row"><span class="purchase-status-name">${esc(row.key)} ${esc(row.count)}件</span><span class="purchase-status-value">${esc(salesRefMoney(row.amount))}</span></div>`).join(""):`<div class="purchase-status-row"><span>データなし</span><span></span></div>`;
   return `<div class="sales-rank"><div class="sales-rank-head"><span>状態別</span><span>税込仕入</span></div>${body}</div>`;
 }
-async function purchaseRefReadReceipts(client,range){
+async function purchaseRefReadReceipts(client,range,signal){
   const batches=await Promise.all(range.ranges.map(part=>salesRefReadPaged(includeCount=>{
     let query=client.from("purchase_receipts").select("*",includeCount?{count:"exact"}:undefined).order("purchase_date",{ascending:false}).order("created_at",{ascending:false}).order("id",{ascending:false});
     if(part.from)query=query.gte("purchase_date",part.from);
     if(part.to)query=query.lte("purchase_date",part.to);
-    return query;
+    return signal?query.abortSignal(signal):query;
   })));
   return [...new Map(batches.flat().map(row=>[row.id,row])).values()];
 }
-async function loadPurchaseReceipts(){
-  if(!dbReady||!supabaseClient||!currentUser){alert("先にログインしてください。");return}
+function resetPurchaseReferenceSession(){
+  purchaseReferenceFlight?.controller.abort();
+  purchaseReferenceFlight=null;
+  purchaseReferenceNeedsRetry=true;
+  purchaseReceipts=[];
+  purchaseRefResetPage();
+  for(const id of ["purchase-ref-summary-cards","purchase-ref-analysis","purchase-ref-ranks","purchase-receipt-list"]){
+    const node=document.getElementById(id);
+    if(node)node.textContent="";
+  }
+  if(typeof clearUnitPriceAnalysis==="function")clearUnitPriceAnalysis("purchase","未読込");
+  if(typeof markUnitPriceDataLoaded==="function")markUnitPriceDataLoaded("purchase",[]);
   const state=document.getElementById("purchase-state");
+  if(state){state.textContent="未読込";state.className="pill warn"}
+}
+function resumePurchaseReference(){
+  if(purchaseReferenceNeedsRetry&&!purchaseReferenceFlight&&!authPasswordSetupMode&&!appBusy
+    &&document.visibilityState!=="hidden"&&document.querySelector('[data-workspace-panel="purchases"].active')){
+    loadPurchaseReceipts();
+  }
+}
+async function loadPurchaseReceipts(){
+  const state=document.getElementById("purchase-state");
+  const list=document.getElementById("purchase-receipt-list");
   const range=purchaseRefDatabaseRange();
+  const key=JSON.stringify(range.ranges);
+  if(!range.error&&purchaseReferenceFlight?.key===key)return;
+  purchaseReferenceFlight?.controller.abort();
+  purchaseReferenceFlight=null;
+  purchaseReferenceNeedsRetry=false;
   if(range.error){state.textContent=range.error;state.className="pill warn";return}
-  state.textContent=`仕入データを読込中... ${range.label}`;state.className="pill warn";
-  if(typeof clearUnitPriceAnalysis==="function")clearUnitPriceAnalysis("purchase","仕入データを読込中...");
+  if(authPasswordSetupMode)return;
+  const flight={key,controller:new AbortController()};
+  purchaseReferenceFlight=flight;
+  const {signal}=flight.controller;
+  let phase="auth";
+  const message=text=>{state.textContent=text;state.className="pill warn"};
+  message("ログイン状態を確認しています…");
   try{
-    const receipts=await purchaseRefReadReceipts(supabaseClient,range);
-    const ids=receipts.map(row=>row.id);
-    const lines=await salesRefReadChunks(ids,100,chunk=>salesRefReadPaged(includeCount=>supabaseClient
-      .from("purchase_receipt_lines")
-      .select("*",includeCount?{count:"exact"}:undefined)
-      .in("receipt_id",chunk)
-      .order("receipt_id",{ascending:true})
-      .order("created_at",{ascending:true})),4);
-    const scopeRows=await salesRefReadChunks(lines.map(line=>line.id),100,async lineIds=>{
-      const {data,error}=await supabaseClient.rpc("get_purchase_line_cost_scopes",{p_line_ids:lineIds});
-      if(error)throw error;
-      return data||[];
-    },4);
+    const client=initSupabase();
+    const user=await readOrderEntrySession(client);
+    if(purchaseReferenceFlight!==flight)return;
+    if(!user){
+      purchaseReferenceNeedsRetry=true;
+      message("ログイン後に仕入参照を読み込みます。");
+      return;
+    }
+    if(authPasswordSetupMode)return;
+    phase="data";
+    message(`仕入データを読込中... ${range.label}`);
+    if(typeof clearUnitPriceAnalysis==="function")clearUnitPriceAnalysis("purchase","仕入データを読込中...");
+    const read=async()=>{
+      const receipts=await purchaseRefReadReceipts(client,range,signal);
+      if(signal.aborted)return null;
+      const ids=receipts.map(row=>row.id);
+      const lines=await salesRefReadChunks(ids,100,chunk=>salesRefReadPaged(includeCount=>client
+        .from("purchase_receipt_lines")
+        .select("*",includeCount?{count:"exact"}:undefined)
+        .in("receipt_id",chunk)
+        .order("receipt_id",{ascending:true})
+        .order("created_at",{ascending:true}).abortSignal(signal)),4);
+      if(signal.aborted)return null;
+      const scopeRows=await salesRefReadChunks(lines.map(line=>line.id),100,async lineIds=>{
+        const {data,error}=await client.rpc("get_purchase_line_cost_scopes",{p_line_ids:lineIds}).abortSignal(signal);
+        if(error)throw error;
+        return data||[];
+      },4);
+      return {receipts,lines,scopeRows};
+    };
+    const loaded=await orderEntryWithDeadline(read(),60000,"仕入データの読込に時間がかかっています。期間を絞るか、再読込してください。");
+    if(!loaded||purchaseReferenceFlight!==flight||currentUser?.id!==user.id)return;
+    const {receipts,lines,scopeRows}=loaded;
     const scopesByLine=new Map(scopeRows.map(scope=>[scope.purchase_line_id,scope]));
     lines.forEach(line=>applyPurchaseLineCostScope(line,scopesByLine.get(line.id)));
     const byReceipt=new Map();
@@ -11400,9 +11514,18 @@ async function loadPurchaseReceipts(){
     renderPurchaseReceipts();
     state.textContent=`${purchaseReceipts.length.toLocaleString("ja-JP")}伝票 / ${lines.length.toLocaleString("ja-JP")}明細を読み込みました。${range.label}`;state.className="pill blue";
   }catch(error){
-    state.textContent="読込失敗";
-    if(typeof clearUnitPriceAnalysis==="function")clearUnitPriceAnalysis("purchase",sitePartnerDbError(error));
-    document.getElementById("purchase-receipt-list").innerHTML=`<div class="sales-empty">${esc(sitePartnerDbError(error))}</div>`;
+    if(purchaseReferenceFlight!==flight)return;
+    purchaseReferenceNeedsRetry=true;
+    const authFailure=phase==="auth"||["PGRST301","PGRST303"].includes(error?.code);
+    const detail=authFailure?"ログイン状態を確認できませんでした。通信を確認して「再読込」を押してください。"
+      :/failed to fetch|networkerror|load failed/i.test(String(error?.message||""))?"通信に失敗しました。接続を確認して「再読込」を押してください。"
+      :sitePartnerDbError(error);
+    message(authFailure?"認証を再確認してください":"読込失敗");
+    if(typeof clearUnitPriceAnalysis==="function")clearUnitPriceAnalysis("purchase",detail);
+    list.innerHTML=`<div class="sales-empty">${esc(detail)} <button class="small" type="button" onclick="loadPurchaseReceipts()">再読込</button></div>`;
+  }finally{
+    flight.controller.abort();
+    if(purchaseReferenceFlight===flight)purchaseReferenceFlight=null;
   }
 }
 function purchaseReceiptCardHtml(receipt){
@@ -12548,6 +12671,9 @@ function switchWorkspaceTab(tab,options={}){
 function init(){
   loadConfirmedBatches();
   initSupabase();
+  document.addEventListener("visibilitychange",resumePurchaseReference);
+  window.addEventListener("pageshow",event=>{if(event.persisted)resumePurchaseReference()});
+  window.addEventListener("online",resumePurchaseReference);
   document.getElementById("order-date").value=today();
   document.getElementById("report-filter-date").value=today();
   document.getElementById("ar-opening-invoice-date").value=today();

@@ -314,15 +314,19 @@ test("existing receipt reads authoritative scoped metadata in bounded chunks",as
   const lines=Array.from({length:205},(_,index)=>({id:`line-${index}`,receipt_id:"receipt"}));
   const calls=[];
   const {ctx}=fixture({
-    purchaseRefDatabaseRange:()=>({label:"month"}),purchaseRefReadReceipts:async()=>[{id:"receipt",status:"confirmed"}],
+    purchaseRefDatabaseRange:()=>({ranges:[{from:"2026-08-01",to:"2026-08-31"}],label:"month"}),purchaseRefReadReceipts:async()=>[{id:"receipt",status:"confirmed"}],
+    purchaseReferenceFlight:null,purchaseReferenceNeedsRetry:false,authPasswordSetupMode:false,AbortController,
+    initSupabase:()=>ctx.supabaseClient,readOrderEntrySession:async()=>ctx.currentUser,orderEntryWithDeadline:async work=>work,
     salesRefReadPaged:async()=>lines,
     salesRefReadChunks:async(ids,size,reader)=>{
       const result=[];for(let index=0;index<ids.length;index+=size)result.push(...await reader(ids.slice(index,index+size)));return result;
     },
     purchaseRefResetPage(){},renderPurchaseReceipts(){},
-    supabaseClient:{from:()=>({select(){return this},in(){return this},order(){return this}}),rpc:async(name,args)=>{
-      calls.push({name,ids:args.p_line_ids});return {data:args.p_line_ids.map(id=>({purchase_line_id:id,scope:"importer",importer_code:"01",assignment_method:"sales_link",editable:false}))};
-    }}
+    supabaseClient:{from:()=>({select(){return this},in(){return this},order(){return this},abortSignal(){return this}}),rpc:(name,args)=>({
+      async abortSignal(){
+        calls.push({name,ids:args.p_line_ids});return {data:args.p_line_ids.map(id=>({purchase_line_id:id,scope:"importer",importer_code:"01",assignment_method:"sales_link",editable:false}))};
+      }
+    })}
   });
   vm.runInContext(source("async function loadPurchaseReceipts(","function purchaseReceiptCardHtml("),ctx);
   await ctx.loadPurchaseReceipts();

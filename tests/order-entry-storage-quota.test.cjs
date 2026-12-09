@@ -37,7 +37,7 @@ function runtime(options = {}) {
     ...keys, confirmedBatches: [], importDraftGroups: [], pendingEntries: [],
     orders: [{productCode: '073', productName: 'Product', qty: '3', unit: 'Kg', supplierCode: '04'}],
     draftRows: [], confirmed: false, currentImportDraftId: '', currentOrderAttemptId: '',
-    dbReady: true, dbLoadInFlight: false, currentUser: {id: 'user'}, appBusy: false,
+    dbReady: true, dbLoadInFlight: false, currentUser: {id: 'user'}, orderAuthRevision: 0, appBusy: false,
     validateOrderExternalNumbers() {},
     supabaseClient: {}, sharedLineDictionaryReady: true, console: {warn() {}},
     document: {getElementById: node, querySelector: () => null},

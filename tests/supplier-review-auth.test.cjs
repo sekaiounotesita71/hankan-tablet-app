@@ -21,6 +21,11 @@ function setup({session=async()=>signedIn,rpc=async()=>({data:[{line_id:"line-1"
   const client={auth:{getSession:session},rpc:async(name,args)=>{calls.push({name,args});return rpc(name,args)}};
   const ctx={dbReady:false,currentUser:null,supabaseClient:null,supplierReviewLoadRequest:0,supplierReviewRows:[],supplierReviewGroups:[],renders:0,
     document:{getElementById:id=>elements[id]},val:id=>elements[id]?.value||"",initSupabase:()=>clientMissing?null:client,
+    readOrderEntrySession:async client=>{
+      const {data,error}=await client.auth.getSession();
+      if(error)throw error;
+      return ctx.currentUser=data?.session?.user||null;
+    },
     updateAuthStatus:()=>{},renderSupplierReviewBoard:()=>{ctx.renders++},
     esc:value=>String(value).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")};
   vm.runInNewContext(source("function supplierReviewDbError(","function supplierReviewVisibleRows("),ctx);
