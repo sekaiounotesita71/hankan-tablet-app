@@ -7,7 +7,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./app-nav.js?v=20260806-2" defer></script>
 <script src="./domestic-payment-model.js?v=20260918-1"></script>
-<script src="./domestic-documents.js?v=20261209-1"></script>
+<script src="./domestic-documents.js?v=20261215-1"></script>
 <script src="./domestic-credit-model.js?v=20261209-1"></script>
 <script src="./reference-sites.js?v=20260928-1"></script>
 <script src="./accounting-period-report.js?v=20261209-1"></script>
@@ -1691,7 +1691,7 @@ async function closeDomesticBillingPeriod(){
   setBusy(true,"国内請求を締めています。");
   try{
     const documentSnapshot=domesticClosingPayload(calculation.snapshot);
-    const documentSales=await domesticSalesForCharges(documentSnapshot.charges);
+    const documentSales=await domesticDocumentSalesWithCaseNumbers(await domesticSalesForCharges(documentSnapshot.charges));
     DomesticDocuments.validateInvoice({status:"closed",invoice_no:"締め前確認",customer_code:calculation.customer.customer_code,customer_name_snapshot:calculation.customer.customer_name,period_from:calculation.range.from,period_to:calculation.range.to,carryover_amount_jpy:calculation.snapshot.carryover,sales_amount_jpy:calculation.snapshot.sales,payment_amount_jpy:calculation.snapshot.payment,billing_amount_jpy:calculation.snapshot.total,snapshot:documentSnapshot},documentSales);
     DomesticDocuments.assertIssuer(DomesticDocuments.issuer);
     documentSnapshot.document_version=1;
@@ -1761,10 +1761,12 @@ async function domesticSalesForCharges(charges){
   for(let start=0;start<ids.length;start+=5)result.push(...await Promise.all(ids.slice(start,start+5).map(domesticSaleForDocument)));
   return result;
 }
+function domesticDeliveryNeedsSourceCase(line){
+  return typeof line.document_case_number!=="string"&&!String(line.delivery_carton_no??"").trim()&&Boolean(line.source_sales_record_id);
+}
 async function domesticDeliveryCaseNumbers(sale){
   const lines=sale.lines||[];
-  const ids=[...new Set(lines.filter(line=>!String(line.delivery_carton_no??"").trim())
-    .map(line=>line.source_sales_record_id).filter(Boolean))];
+  const ids=[...new Set(lines.filter(domesticDeliveryNeedsSourceCase).map(line=>line.source_sales_record_id))];
   const sourceCases=new Map();
   for(let start=0;start<ids.length;start+=100){
     const part=ids.slice(start,start+100);
@@ -1776,8 +1778,20 @@ async function domesticDeliveryCaseNumbers(sale){
     });
     for(const row of sources)sourceCases.set(row.id,row.box_no);
   }
-  return new Map(lines.map(line=>[line.id,String(line.delivery_carton_no??"").trim()||
-    String(sourceCases.get(line.source_sales_record_id)??"").trim()]));
+  return new Map(lines.map(line=>[line.id,line.document_case_number??(String(line.delivery_carton_no??"").trim()||
+    String(sourceCases.get(line.source_sales_record_id)??"").trim())]));
+}
+async function domesticDocumentSalesWithCaseNumbers(sales){
+  const result=[];
+  for(let start=0;start<sales.length;start+=5){
+    result.push(...await Promise.all(sales.slice(start,start+5).map(async sale=>{
+      if(!sale.lines?.some(domesticDeliveryNeedsSourceCase))return sale;
+      const caseNumbers=await domesticDeliveryCaseNumbers(sale);
+      return {...sale,lines:sale.lines.map(line=>domesticDeliveryNeedsSourceCase(line)
+        ?{...line,document_case_number:caseNumbers.get(line.id)}:line)};
+    })));
+  }
+  return result;
 }
 async function printDomesticDeliveryNote(saleId){
   const printWindow=openDomesticPrintWindow("納品書を作成しています");if(!printWindow)return;
@@ -1797,7 +1811,7 @@ async function printDomesticInvoice(closingId,existingWindow=null){
     const snapshot=closing.snapshot||{};
     const frozen=snapshot.document_version===1;
     if(frozen&&(!Array.isArray(snapshot.document_sales)||!snapshot.document_issuer||!snapshot.document_customer))throw new Error("請求書の保存明細が不足しています。管理者へ確認してください。");
-    const sales=frozen?snapshot.document_sales:await domesticSalesForCharges(snapshot.charges);
+    const sales=await domesticDocumentSalesWithCaseNumbers(frozen?snapshot.document_sales:await domesticSalesForCharges(snapshot.charges));
     const customer=frozen?snapshot.document_customer:customers.find(row=>row.customer_code===closing.customer_code)||{};
     const body=DomesticDocuments.invoice(closing,sales,customer,{issuer:frozen?snapshot.document_issuer:DomesticDocuments.issuer,logoUrl:new URL("./yumirume-logo.jpg",location.href).href});
     writeDomesticPrintDocument(printWindow,`請求書 ${closing.invoice_no}`,body);

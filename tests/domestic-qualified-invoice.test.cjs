@@ -16,6 +16,7 @@ function closing(sales){
   const total=sales.reduce((n,s)=>n+s.total_amount_jpy,0);
   return{id:'cl1',invoice_no:'D-20260930-000001',period_from:'2026-09-01',period_to:'2026-09-30',due_date:'2026-10-31',customer_code:'163',customer_name_snapshot:'山崎',status:'closed',carryover_amount_jpy:0,sales_amount_jpy:total,payment_amount_jpy:0,billing_amount_jpy:total,snapshot:{charges:sales.map(s=>({sale_id:s.id,source_type:'sale',invoice_date:s.sale_date,amount_jpy:s.total_amount_jpy}))}};
 }
+const caseFunctions=html.slice(html.indexOf('function domesticDeliveryNeedsSourceCase('),html.indexOf('async function printDomesticDeliveryNote('));
 test('delivery contains all required invoice fields, reduced rate and shipping at 10 percent',()=>{
   const doc=docs.delivery(sale('mixed',101,202,303),{},{logoUrl:'logo.jpg'});
   for(const text of ['T8120001233117','株式会社ゆみるめ','山崎','2026-09-10','DOM-mixed','鮮魚','梱包資材','※','軽減税率','8％','10％','送料','単価（税抜）','金額（税抜）'])assert.ok(doc.includes(text),text);
@@ -90,6 +91,7 @@ function appContext({c,sales,cache=[]}){
   const client={from(table){return{select(){return this},eq(){return this},single:async()=>({data:c})}}};
   const context={DomesticDocuments:docs,supabaseClient:client,domesticClosingRows:cache,customers:[],location:{href:'https://example.test/domestic-sales'},URL,openDomesticPrintWindow:()=>win,writeDomesticPrintDocument:(w,t,b)=>output=b,showToast:e=>error=e,friendlyError:e=>e.message};
   vm.createContext(context);
+  vm.runInContext(caseFunctions,context);
   vm.runInContext(html.slice(html.indexOf('async function printDomesticInvoice('),html.indexOf('function renderCustomerList(')),context);
   context.domesticSalesForCharges=async()=>{calls++;return sales};
   return{context,result:()=>({output,closed,calls,error})};
@@ -128,7 +130,7 @@ test('closing persists invoice details and aborts before RPC when the document i
       domesticSalesForCharges:async()=>incomplete?[]:[s],confirm:()=>true,money:String,
       openDomesticPrintWindow:()=>({close(){}}),setBusy(value){ctx.appBusy=value},showToast(v,isError){if(isError)error=v},friendlyError:e=>e.message,
       supabaseClient:{async rpc(name,args){rpcCalls++;payload=args;return{data:c}}},loadReceivables:async()=>{},printDomesticInvoice:async()=>{printed++}};
-    vm.createContext(ctx);vm.runInContext(html.slice(html.indexOf('function domesticClosingPayload('),html.indexOf('function renderDomesticClosingHistory(')),ctx);
+    vm.createContext(ctx);vm.runInContext(caseFunctions,ctx);vm.runInContext(html.slice(html.indexOf('function domesticClosingPayload('),html.indexOf('function renderDomesticClosingHistory(')),ctx);
     await ctx.closeDomesticBillingPeriod();assert.equal(ctx.appBusy,false);
     if(incomplete){assert.equal(rpcCalls,0);assert.equal(printed,0);assert.match(error,/読み込めません/)}
     else{assert.equal(rpcCalls,1);assert.equal(printed,1);assert.equal(payload.p_snapshot.document_issuer.registrationNumber,'T8120001233117');assert.deepEqual(clone(payload.p_snapshot.document_sales),[s]);assert.equal(payload.p_billing_amount_jpy,c.billing_amount_jpy)}

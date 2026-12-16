@@ -31,7 +31,7 @@ assert.match(sql, /extract\(day from p_sale_date\)::integer <= 10/);
 assert.match(sql, /daterange\(closing\.period_from,closing\.period_to,'\[\]'\)/);
 assert.match(sql, /Domestic 15-day first-cycle due date check failed/);
 
-test("regular delivery note prints cartons in line remarks in case-number order, without changing invoice defaults", async () => {
+test("delivery notes and invoice attachments share carton order without changing their columns or totals", async () => {
   const lines = [
     {id:"a",line_no:1,product_name_snapshot:"BOX-TEN",quantity:1.13,unit_price_jpy:3050,net_amount_jpy:3447,source_sales_record_id:"source-a"},
     {id:"b",line_no:2,product_name_snapshot:"BOX-TWO-FIRST",quantity:1,unit_price_jpy:100,net_amount_jpy:100,delivery_carton_no:"JNX/No,Y2",source_sales_record_id:"source-b"},
@@ -44,8 +44,15 @@ test("regular delivery note prints cartons in line remarks in case-number order,
     product_subtotal_8_jpy:3947,product_subtotal_10_jpy:0,shipping_amount_jpy:600,
     tax_8_jpy:315,tax_10_jpy:60,total_net_jpy:4547,tax_total_jpy:375,total_amount_jpy:4922
   });
-  const start=html.indexOf("async function domesticDeliveryCaseNumbers("),end=html.indexOf("async function printDomesticInvoice(",start);
+  const start=html.indexOf("function domesticDeliveryNeedsSourceCase("),end=html.indexOf("function renderCustomerList(",start);
   assert.ok(start>=0&&end>start);
+  const closing={
+    status:"closed",invoice_no:"INV1",period_from:"2026-11-01",period_to:"2026-11-30",
+    customer_code:sale.customer_code,customer_name_snapshot:sale.customer_name_snapshot,
+    carryover_amount_jpy:0,sales_amount_jpy:sale.total_amount_jpy,payment_amount_jpy:0,billing_amount_jpy:sale.total_amount_jpy,
+    snapshot:{document_version:1,document_sales:[sale],document_issuer:docs.issuer,document_customer:{},
+      charges:[{sale_id:sale.id,invoice_date:sale.sale_date,amount_jpy:sale.total_amount_jpy}]}
+  };
   const actions=[];
   const query={select(fields){actions.push(fields);return this},in(field,ids){actions.push([field,...ids]);return this},
     eq(field,id){actions.push([field,id]);return this},order(field){actions.push(field);return this}};
@@ -53,7 +60,10 @@ test("regular delivery note prints cartons in line remarks in case-number order,
   const context={
     DomesticDocuments:docs,customers:[],URL,location:{href:"https://example.test/domestic-sales"},
     openDomesticPrintWindow:()=>({close(){assert.fail("print should succeed")}}),domesticSaleForDocument:async()=>sale,
-    supabaseClient:{from(table){assert.equal(table,"sales_records");return query}},fetchPaged:async build=>{
+    supabaseClient:{from(table){
+      if(table==="domestic_billing_closings")return {select(){return this},eq(){return this},async single(){return {data:closing}}};
+      assert.equal(table,"sales_records");return query;
+    }},fetchPaged:async build=>{
       assert.equal(build(),query);
       return [{id:"source-a",box_no:"１０"},{id:"source-d",box_no:"2"}];
     },writeDomesticPrintDocument:(_window,_title,body)=>{result=body},showToast:message=>assert.fail(message)
@@ -74,6 +84,23 @@ test("regular delivery note prints cartons in line remarks in case-number order,
   assert.match(docs.delivery(sale,{},{caseNumbers:new Map([["a","<box>&01"]])}),/&lt;box&gt;&amp;01/);
   assert.match(result,/<td class="num">3,447<\/td>/);
   assert.match(result,/税込合計<\/th><td>4,922円/);
+  const deliveryOrder=printedOrder(result);
+  actions.length=0;
+  await context.printDomesticInvoice("closing-1");
+  assert.deepEqual(printedOrder(result),deliveryOrder);
+  assert.match(result,/納品明細書/);
+  assert.doesNotMatch(result,/<th>備考<\/th>/);
+  assert.match(result,/税込合計<\/th><td>4,922円/);
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)),["id,box_no",["id","source-a","source-d"],["session_id","session-1"],["importer_code","10"],"id"]);
+
+  closing.snapshot.document_sales=await context.domesticDocumentSalesWithCaseNumbers([sale]);
+  assert.equal(closing.snapshot.document_sales[0].lines[0].document_case_number,"１０");
+  assert.equal(closing.snapshot.document_sales[0].lines[3].document_case_number,"2");
+  actions.length=0;
+  await context.printDomesticInvoice("closing-1");
+  assert.deepEqual(printedOrder(result),deliveryOrder);
+  assert.equal(actions.length,0,"reprints must use the frozen case values");
+  assert.equal(sale.lines[0].document_case_number,undefined);
   assert.deepEqual(lines.map(line=>line.line_no),[1,2,3,4]);
   actions.length=0;
   const manual=await context.domesticDeliveryCaseNumbers({lines:[{id:"manual"}]});
