@@ -26,7 +26,7 @@ function runtime(batches = [
   batch('g', '', 'Legacy shop'),
   batch('h', '', '', {customer: null})
 ]) {
-  const nodes = Object.fromEntries(['confirmed-filter-date', 'confirmed-filter-site',
+  const nodes = Object.fromEntries(['confirmed-filter-from', 'confirmed-filter-to', 'confirmed-filter-site',
     'confirmed-filter-importer', 'confirmed-filter-customer', 'confirmed-customer-list',
     'confirmed-orders'].map(id => [id, {value: '', innerHTML: ''}]));
   const events = {};
@@ -37,7 +37,7 @@ function runtime(batches = [
   });
   vm.runInContext(section('function normalizeMasterSearchText(', 'function matchScore('), ctx);
   vm.runInContext(section('function batchLabel(', 'async function markBatchCancelledInDb('), ctx);
-  vm.runInContext(section('["confirmed-filter-date","confirmed-filter-importer","confirmed-filter-customer"].forEach', '["report-filter-date"'), ctx);
+  vm.runInContext(section('["confirmed-filter-from","confirmed-filter-to","confirmed-filter-importer","confirmed-filter-customer"].forEach', '["report-filter-date"'), ctx);
   return {ctx, nodes, events, render(filters = {}) {
     Object.entries(filters).forEach(([key, value]) => {nodes[`confirmed-filter-${key}`].value = value;});
     ctx.renderConfirmedOrders();
@@ -70,16 +70,34 @@ test('width, letter case, whitespace and kana normalize without modifying input'
 
 test('customer composes with date, importer and site and retains original action indexes', () => {
   const app = runtime();
-  assert.deepEqual(app.render({customer: 'EDO', date: '2026-10-15', importer: 'dim', site: 'TYO'}), [0, 1]);
+  assert.deepEqual(app.render({customer: 'EDO', from: '2026-10-15', importer: 'dim', site: 'TYO'}), [0, 1]);
   assert.deepEqual(app.render({importer: '02', site: 'OSA'}), [3]);
   assert.match(app.nodes['confirmed-orders'].innerHTML, /deleteConfirmedBatch\(3\)/);
   assert.deepEqual(app.render({customer: '01-019A'}), []);
-  assert.deepEqual(app.render({customer: 'EDO', importer: 'DIM', site: 'TYO', date: '2026-10-14'}), [4]);
+  assert.deepEqual(app.render({customer: 'EDO', importer: 'DIM', site: 'TYO', from: '2026-10-14'}), [4]);
+});
+
+test('ranges include both endpoints and interior dates, excluding orders outside the range', () => {
+  const dates = ['2026-11-02', '2026-11-01', '2026-10-31', '2026-10-30', '2026-10-29', ''];
+  const app = runtime(dates.map((orderDate, index) => batch(String(index), '01-019A', 'EDO', {orderDate})));
+  assert.deepEqual(app.render({from: '2026-10-30', to: '2026-11-01'}), [1, 2, 3]);
+  assert.deepEqual(app.render({from: '2026-10-31', to: '2026-10-31'}), [2]);
+  assert.deepEqual(app.render({to: ''}), [2]);
+  assert.deepEqual(app.render({from: '', to: '2026-10-30'}), [3]);
+});
+
+test('date range works with other filters; a reversed range clears results and candidates', () => {
+  const app = runtime();
+  assert.deepEqual(app.render({from: '2026-10-14', to: '2026-10-15', site: 'TYO', importer: 'DIM', customer: '01-019A'}), [0, 4]);
+  assert.deepEqual(app.render({from: '2026-10-16'}), []);
+  assert.equal(app.nodes['confirmed-customer-list'].innerHTML, '');
+  assert.match(app.nodes['confirmed-orders'].innerHTML, /role="status"/);
+  assert.deepEqual(app.render({from: '2026-10-14'}), [0, 4]);
 });
 
 test('candidates come from scoped confirmed orders and retain same-name distinct codes', () => {
   const app = runtime();
-  app.render({date: '2026-10-15', importer: 'DIM', site: 'TYO'});
+  app.render({from: '2026-10-15', importer: 'DIM', site: 'TYO'});
   const list = app.nodes['confirmed-customer-list'].innerHTML;
   assert.match(list, /value="01-019A" label="EDO-OTR"/);
   assert.match(list, /value="01-019AB" label="EDO-OTR"/);
@@ -106,19 +124,26 @@ test('input events filter immediately without auto-selecting or altering records
   app.nodes['confirmed-filter-customer'].value = 'EDO';
   app.events.input.forEach(fn => fn({target: {id: 'confirmed-filter-customer'}}));
   assert.match(app.nodes['confirmed-orders'].innerHTML, /restoreConfirmedBatch\(3\)/);
+  app.nodes['confirmed-filter-from'].value = '2026-10-14';
+  app.events.input.forEach(fn => fn({target: {id: 'confirmed-filter-from'}}));
+  assert.doesNotMatch(app.nodes['confirmed-orders'].innerHTML, /restoreConfirmedBatch\(3\)/);
+  app.nodes['confirmed-filter-to'].value = '2026-10-15';
+  app.events.input.forEach(fn => fn({target: {id: 'confirmed-filter-to'}}));
+  assert.match(app.nodes['confirmed-orders'].innerHTML, /restoreConfirmedBatch\(3\)/);
   assert.equal(app.nodes['confirmed-filter-customer'].value, 'EDO');
   assert.equal(JSON.stringify(app.ctx.confirmedBatches), before);
 });
 
-test('clear resets all four filters and hides the results again', () => {
+test('clear resets both dates and all other filters and hides the results again', () => {
   const app = runtime();
-  app.render({date: '2026-10-15', importer: '01', site: 'TYO', customer: 'MEC'});
+  app.render({from: '2026-10-14', to: '2026-10-15', importer: '01', site: 'TYO', customer: 'MEC'});
   app.ctx.clearConfirmedFilters();
-  for (const key of ['date', 'importer', 'site', 'customer']) assert.equal(app.nodes[`confirmed-filter-${key}`].value, '');
+  for (const key of ['from', 'to', 'importer', 'site', 'customer']) assert.equal(app.nodes[`confirmed-filter-${key}`].value, '');
   assert.ok(!app.nodes['confirmed-orders'].innerHTML.includes('restoreConfirmedBatch('));
 });
 
-test('HTML exposes a labeled native candidate list and every inline script compiles', () => {
+test('HTML exposes labeled native date fields and a customer list; every inline script compiles', () => {
+  for (const id of ['confirmed-filter-from', 'confirmed-filter-to']) assert.ok(html.includes(`<input id="${id}" type="date"></label>`));
   assert.match(html, /<label>\u5f97\u610f\u5148<input id="confirmed-filter-customer" list="confirmed-customer-list"/);
   for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
     if (match[2].trim() && !/application\/json/.test(match[1])) new vm.Script(match[2]);

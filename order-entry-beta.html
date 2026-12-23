@@ -411,7 +411,8 @@ main{padding:12px;max-width:1480px;margin:0 auto}.layout{display:grid;grid-templ
     <div class="panel-head"><span>確定済み受注</span></div>
     <div class="panel-body">
       <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
-        <label>日付<input id="confirmed-filter-date" type="date"></label>
+        <label>受注日（開始）<input id="confirmed-filter-from" type="date"></label>
+        <label>受注日（終了）<input id="confirmed-filter-to" type="date"></label>
         <label>拠点<select id="confirmed-filter-site" onchange="renderConfirmedOrders()"><option value="">全拠点</option><option value="OSA">大阪</option><option value="TYO">東京</option></select></label>
         <label>輸入社<input id="confirmed-filter-importer" list="importer-code-list" placeholder="例 DIM / FBI"></label>
         <label>得意先<input id="confirmed-filter-customer" list="confirmed-customer-list" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="コード・得意先名"></label>
@@ -13704,19 +13705,27 @@ function renderConfirmedCustomerOptions(batches){
 function renderConfirmedOrders(){
   const box=document.getElementById("confirmed-orders");
   if(!box)return;
-  const dateFilter=val("confirmed-filter-date");
+  const from=val("confirmed-filter-from");
+  const to=val("confirmed-filter-to");
+  const firstDate=from||to;
+  const lastDate=to||from;
   const importerFilter=val("confirmed-filter-importer").trim().toLowerCase();
   const siteFilter=val("confirmed-filter-site");
   const customerFilter=normalizeMasterSearchText(val("confirmed-filter-customer"));
+  if(firstDate>lastDate){
+    renderConfirmedCustomerOptions([]);
+    box.innerHTML=`<div class="hint" role="status">終了日は開始日以降を指定してください。</div>`;
+    return;
+  }
   const scopedBatches=confirmedBatches.map((batch,index)=>({batch,index})).filter(({batch})=>{
-    const dateOk=!dateFilter||(batch.orderDate||"")===dateFilter;
+    const dateOk=!firstDate||(batch.orderDate>=firstDate&&batch.orderDate<=lastDate);
     const importerText=[batch.importer?.code,batch.importer?.name].filter(Boolean).join(" ").toLowerCase();
     const importerOk=!importerFilter||importerText.includes(importerFilter);
     return dateOk&&importerOk&&(!siteFilter||ReferenceSites.matches(batch,siteFilter));
   });
   renderConfirmedCustomerOptions(scopedBatches);
-  if(!dateFilter&&!importerFilter&&!siteFilter&&!customerFilter){
-    box.innerHTML=`<div class="hint">日付・拠点・輸入社・得意先を指定すると、確定済み受注を表示します。</div>`;
+  if(!firstDate&&!importerFilter&&!siteFilter&&!customerFilter){
+    box.innerHTML=`<div class="hint">受注日・拠点・輸入社・得意先を指定すると、確定済み受注を表示します。</div>`;
     return;
   }
   if(!confirmedBatches.length){
@@ -13756,13 +13765,10 @@ function renderConfirmedOrders(){
   }).join("");
 }
 function clearConfirmedFilters(){
-  const site=document.getElementById("confirmed-filter-site");if(site)site.value="";
-  const date=document.getElementById("confirmed-filter-date");
-  const importer=document.getElementById("confirmed-filter-importer");
-  const customer=document.getElementById("confirmed-filter-customer");
-  if(date)date.value="";
-  if(importer)importer.value="";
-  if(customer)customer.value="";
+  for(const key of ["from","to","site","importer","customer"]){
+    const field=document.getElementById(`confirmed-filter-${key}`);
+    if(field)field.value="";
+  }
   renderConfirmedOrders();
 }
 async function markBatchCancelledInDb(batch){
@@ -17537,7 +17543,7 @@ function applySearchResult(type,index){
     renderSummary();
   });
 });
-["confirmed-filter-date","confirmed-filter-importer","confirmed-filter-customer"].forEach(id=>{
+["confirmed-filter-from","confirmed-filter-to","confirmed-filter-importer","confirmed-filter-customer"].forEach(id=>{
   document.addEventListener("input",e=>{
     if(e.target?.id!==id)return;
     renderConfirmedOrders();
