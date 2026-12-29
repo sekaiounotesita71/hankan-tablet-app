@@ -7,7 +7,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./app-nav.js?v=20260806-2" defer></script>
 <script src="./domestic-payment-model.js?v=20260918-1"></script>
-<script src="./domestic-documents.js?v=20261215-1"></script>
+<script src="./domestic-documents.js?v=20261229-1"></script>
 <script src="./domestic-credit-model.js?v=20261209-1"></script>
 <script src="./reference-sites.js?v=20260928-1"></script>
 <script src="./accounting-period-report.js?v=20261209-1"></script>
@@ -959,9 +959,10 @@ async function openDomesticCredit(saleId){
       domesticCreditsForSale(saleId)
     ]);
     const original=closings.find(row=>row.snapshot?.charges?.some(charge=>charge.sale_id===sale.id));
-    if(!original||sale.status!=="confirmed")throw Error("請求締め済みの国内売上だけ赤伝を登録できます。");
+    if(sale.status!=="confirmed")throw Error("確定済みの国内売上だけ赤伝を登録できます。");
+    if(!original&&closings.length)throw Error("元の売上が締め済み期間の請求明細に見つかりません。締め内容を確認してください。");
     domesticCreditTarget={sale,original,...data,request:null};
-    document.getElementById("credit-source").textContent=`${sale.customer_code} ${sale.customer_name_snapshot} ／ 納品書 ${sale.sale_no} ／ 元請求 ${original.invoice_no}`;
+    document.getElementById("credit-source").textContent=`${sale.customer_code} ${sale.customer_name_snapshot} ／ 納品書 ${sale.sale_no} ／ ${original?`元請求 ${original.invoice_no}`:"請求締め前"}`;
     const date=document.getElementById("credit-date");
     date.min=sale.sale_date;date.max=today();date.value=today();
     document.getElementById("credit-kind").value="return";
@@ -985,7 +986,8 @@ function renderDomesticCredit(){
   document.getElementById("credit-history-rows").innerHTML=notes.map(note=>{
     const amount=applied.get(note.id)||0;
     const state=note.voided_at?"取消済":amount===Number(note.gross_jpy)?"控除済":amount?`一部控除済・未控除 ${money(note.gross_jpy-amount)}円`:"控除待ち";
-    return `<p>${esc(note.credit_no)} ／ ${esc(note.credit_date)} ／ ${note.kind==="return"?"返品":"値引き"} ${money(note.gross_jpy)}円 ／ ${esc(state)}<br>${esc(note.reason)} ${!amount&&!note.voided_at?`<button class="btn small danger" type="button" onclick="voidDomesticCredit('${note.id}')">取消</button>`:""}</p>`;
+    const pdf=!note.voided_at?`<button class="btn small" type="button" onclick="printDomesticCredit('${esc(note.id)}')">赤伝PDF</button>`:"";
+    return `<p>${esc(note.credit_no)} ／ ${esc(note.credit_date)} ／ ${note.kind==="return"?"返品":"値引き"} ${money(note.gross_jpy)}円 ／ ${esc(state)}<br>${esc(note.reason)} ${pdf} ${!amount&&!note.voided_at?`<button class="btn small danger" type="button" onclick="voidDomesticCredit('${note.id}')">取消</button>`:""}</p>`;
   }).join("")||'<p>赤伝の登録はありません。</p>';
   refreshDomesticCreditAmount();
 }
@@ -1029,6 +1031,19 @@ async function voidDomesticCredit(id){
     renderDomesticCredit();
     domesticCreditMessage("赤伝を取り消しました。");
   }catch(error){domesticCreditMessage(friendlyError(error))}finally{setBusy(false)}
+}
+async function printDomesticCredit(id){
+  if(appBusy||!isAdmin()||!domesticCreditTarget)return;
+  const sale=domesticCreditTarget.sale;
+  const printWindow=openDomesticPrintWindow("赤伝を作成しています");if(!printWindow)return;
+  setBusy(true,"赤伝の発行内容を確認しています。");
+  try{
+    const {data:note,error}=await supabaseClient.from("domestic_credit_notes").select("*").eq("id",id).eq("sale_id",sale.id).single();
+    if(error)throw error;
+    const body=DomesticDocuments.creditNote(note,sale,{logoUrl:new URL("./yumirume-logo.jpg",location.href).href});
+    writeDomesticPrintDocument(printWindow,"赤伝 "+note.credit_no,body);
+  }catch(error){printWindow.close();domesticCreditMessage(friendlyError(error))}
+  finally{setBusy(false)}
 }
 function openDomesticSaleCorrection(id){
   if(!isAdmin())return showToast("確定済み売上を修正できるのは管理者のみです。",true);

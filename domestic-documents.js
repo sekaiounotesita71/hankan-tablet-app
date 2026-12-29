@@ -80,7 +80,8 @@
     totals.credit=0;
     const credited=new Set();
     for(const row of credits){
-      for(const key of ["credit_id","credit_no","original_invoice_no","original_sale_no","credit_date"])required(row[key],"赤伝情報");
+      for(const key of ["credit_id","credit_no","original_sale_no","credit_date"])required(row[key],"赤伝情報");
+      if(row.original_invoice_no!==null)required(row.original_invoice_no,"元の請求書番号");
       const amount=yen(row.amount_jpy,"赤伝控除額");
       if(amount<=0||amount>yen(row.gross_jpy,"赤伝総額")||credited.has(row.credit_id)||!["return","discount"].includes(row.kind))throw new Error("赤伝の控除明細が正しくありません。");
       credited.add(row.credit_id);
@@ -112,6 +113,33 @@
   function taxTable(bases,taxes,reference=false){
     return`<table class="tax-table"><caption>${reference?"納品書別金額・消費税額の合計（参考）":"税率別内訳"}</caption><thead><tr><th>税率</th><th>対象額（税抜）</th><th>消費税額</th><th>税込金額</th></tr></thead><tbody>${[8,10].map(rate=>`<tr><th>${rate}％${rate===8?"（軽減税率）":""}</th><td>${money(bases[rate])}円</td><td>${money(taxes[rate])}円</td><td>${money(bases[rate]+taxes[rate])}円</td></tr>`).join("")}</tbody></table>`;
   }
+  function creditNote(note,sale,options={}){
+    if(!note||note.voided_at||!sale||sale.status!=="confirmed"||note.sale_id!==sale.id
+      ||note.customer_code!==sale.customer_code||note.original_sale_no!==sale.sale_no)throw new Error("印刷できる赤伝が見つかりません。");
+    required(note.credit_no,"赤伝番号");required(note.credit_date,"返品・値引き日");
+    required(sale.sale_date,"元の取引日");required(sale.sale_no,"元の納品書番号");required(sale.customer_name_snapshot,"得意先名");
+    if(note.original_closing_id)required(note.original_invoice_no,"元の請求書番号");
+    if(!["return","discount"].includes(note.kind)||!Array.isArray(note.lines)||!note.lines.length)throw new Error("赤伝明細がありません。");
+    const bases={8:0,10:0},taxes={8:yen(note.tax_8_jpy,"8％消費税"),10:yen(note.tax_10_jpy,"10％消費税")};
+    const sorted=[...note.lines].sort((a,b)=>Number(a.line_no)-Number(b.line_no));
+    const rows=sorted.map(line=>{
+      const rate=Number(line.tax_rate),amount=yen(line.amount_jpy,"返還税抜額");
+      required(line.product_name,"商品名");
+      if(![8,10].includes(rate)||amount<=0)throw new Error("赤伝の税率または明細額が正しくありません。");
+      bases[rate]+=amount;
+      return`<tr><td class="center">${esc(line.line_no)}</td><td>${esc(line.product_name)}${rate===8?' <span class="reduced">※</span>':""}</td><td class="center">${rate}％</td><td class="num">${money(amount)}円</td></tr>`;
+    }).join("");
+    for(const rate of [8,10]){
+      if(bases[rate]!==yen(note[`base_${rate}_jpy`],"税率別税抜額")
+        ||taxes[rate]!==Number(BigInt(bases[rate])*BigInt(rate)/100n))throw new Error("赤伝の税率別金額と明細が一致しません。");
+    }
+    const gross=yen(note.gross_jpy,"返還税込額");
+    if(gross<=0||gross!==bases[8]+bases[10]+taxes[8]+taxes[10])throw new Error("赤伝の合計金額が一致しません。");
+    const meta=[["赤伝番号",note.credit_no],["区分",note.kind==="return"?"返品":"値引き"],["返品・値引き日",note.credit_date],
+      ["元の取引日",sale.sale_date],["元の納品書番号",note.original_sale_no]];
+    if(note.original_invoice_no)meta.push(["元の請求書番号",note.original_invoice_no]);
+    return`<main class="document credit-document"><h1 class="doc-title">赤伝（適格返還請求書）</h1><div class="doc-top"><div>${recipient(sale.customer_name_snapshot,{})}<table class="meta">${meta.map(([label,value])=>`<tr><th>${label}</th><td>${esc(value)}</td></tr>`).join("")}</table></div>${companyHtml(options.issuer||issuer,options.logoUrl)}</div><div class="amount-due"><span>返還額（税込）</span><strong>${money(gross)} 円</strong></div><table class="lines"><colgroup><col style="width:9%"><col style="width:57%"><col style="width:12%"><col style="width:22%"></colgroup><thead><tr><th>No.</th><th>商品名</th><th>税率</th><th>返還額（税抜）</th></tr></thead><tbody>${rows}</tbody></table><p class="legend">※は軽減税率（8％）対象品目です。</p><div class="totals-block">${taxTable(bases,taxes)}</div><p class="note">理由　${esc(note.reason)}</p></main>`;
+  }
   const caseNumberCollator=new Intl.Collator("ja",{numeric:true,sensitivity:"base"});
   const caseNumberKey=value=>String(value??"").normalize("NFKC").trim().replace(/^JNX\/No,Y(?=\d+$)/i,"");
   function compareDeliveryLines(a,b,caseNumbers){
@@ -138,7 +166,7 @@
     const rows=sorted.map(sale=>`<tr><td>${esc(sale.sale_date)}</td><td>${esc(sale.sale_no)}</td><td class="num">${money(sale.total_net_jpy)}</td><td class="num">${money(sale.tax_total_jpy)}</td><td class="num">${money(sale.total_amount_jpy)}</td></tr>`).join("");
     const opening=closing.snapshot.charges.filter(row=>!row.sale_id).reduce((sum,row)=>sum+Number(row.amount_jpy),0);
     const bankTransfer=options.bankTransfer??company.bankTransfer??(company.registrationNumber===issuer.registrationNumber?issuer.bankTransfer:null);
-    const creditRows=(closing.snapshot.credits||[]).map(row=>`<tr><td>${esc(row.credit_date)}</td><td>${esc(row.credit_no)}（${row.kind==="return"?"返品":"値引き"}）</td><td>${esc(row.original_invoice_no)}<br>${esc(row.original_sale_no)}</td><td class="num">${money(row.amount_jpy)}円</td></tr>`).join("");
+    const creditRows=(closing.snapshot.credits||[]).map(row=>`<tr><td>${esc(row.credit_date)}</td><td>${esc(row.credit_no)}（${row.kind==="return"?"返品":"値引き"}）</td><td>${row.original_invoice_no?`${esc(row.original_invoice_no)}<br>`:""}${esc(row.original_sale_no)}</td><td class="num">${money(row.amount_jpy)}円</td></tr>`).join("");
     const creditTable=creditRows?`<table class="lines" style="margin-top:4mm"><caption>赤伝控除明細</caption><thead><tr><th>返品・値引き日</th><th>赤伝番号・区分</th><th>元の請求書・納品書番号</th><th>今回控除（税込）</th></tr></thead><tbody>${creditRows}</tbody></table>`:"";
     const cover=`<main class="document invoice-cover"><h1 class="doc-title">合 計 請 求 書</h1><div class="doc-top"><div>${recipient(closing.customer_name_snapshot,customer)}<table class="meta"><tr><th>請求書番号</th><td>${esc(closing.invoice_no)}</td></tr><tr><th>請求期間</th><td>${esc(closing.period_from)} ～ ${esc(closing.period_to)}</td></tr><tr><th>請求日</th><td>${esc(closing.period_to)}</td></tr><tr><th>支払期限</th><td>${esc(closing.due_date||"")}</td></tr></table></div>${companyHtml(company,options.logoUrl)}</div><div class="amount-due"><span>今回ご請求額</span><strong>${money(closing.billing_amount_jpy)} 円</strong></div>${bankTransferHtml(bankTransfer)}<table class="lines"><colgroup><col style="width:16%"><col style="width:33%"><col style="width:17%"><col style="width:17%"><col style="width:17%"></colgroup><thead><tr><th>取引日</th><th>納品書番号</th><th>税抜金額</th><th>消費税額</th><th>税込金額</th></tr></thead><tbody>${rows||'<tr><td colspan="5" class="center">当期の納品なし</td></tr>'}</tbody></table>${creditTable}<div class="totals-block">${taxTable({8:totals.base8,10:totals.base10},{8:totals.tax8,10:totals.tax10},true)}<table class="summary"><tr><th>前回繰越</th><td>${money(closing.carryover_amount_jpy)}円</td></tr><tr><th>今回売上（税込）</th><td>${money(totals.gross)}円</td></tr>${opening?`<tr><th>開始残高（今回売上対象外）</th><td>${money(opening)}円</td></tr>`:""}<tr><th>期間内入金</th><td>${money(closing.payment_amount_jpy)}円</td></tr>${totals.credit?`<tr><th>赤伝控除（税込）</th><td>−${money(totals.credit)}円</td></tr>`:""}<tr><th>今回ご請求額</th><td>${money(closing.billing_amount_jpy)}円</td></tr></table></div><p class="note">本書と添付の納品明細書を合わせて適格請求書とします。<br>消費税額は納品書単位・税率ごとに計算し、1円未満を切り捨てています。</p></main>`;
     return cover+sorted.map(sale=>{
@@ -147,5 +175,5 @@
     }).join("");
   }
   function css(){return`<style>@page{size:A4 portrait;margin:12mm}*{box-sizing:border-box;letter-spacing:0}body{margin:0;color:#111;background:#fff;font-family:"Yu Gothic",Meiryo,sans-serif;font-size:9pt}.print-actions{display:flex;gap:8px;margin-bottom:6mm}.print-actions button{padding:8px 14px;border:1px solid #555;background:#fff;font:inherit;font-weight:700}.document{max-width:186mm;margin:0 auto 12mm}.document+.document{break-before:page;page-break-before:always;border-top:1px solid #aaa;padding-top:8mm}.doc-title{text-align:center;font-size:21pt;font-weight:900;margin:0 0 7mm}.doc-top{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:7mm;margin-bottom:5mm;break-inside:avoid}.customer-name{font-size:14pt;font-weight:700;border-bottom:1px solid #111;padding:0 0 2mm;overflow-wrap:anywhere}.address{white-space:pre-line;line-height:1.5;margin-top:2mm;overflow-wrap:anywhere}.company{text-align:right;line-height:1.6;font-size:8.3pt;overflow-wrap:anywhere}.company-logo{display:block;width:31mm;height:19mm;object-fit:contain;margin:0 0 1mm auto}.company b{font-size:11pt}.meta{width:100%;border-collapse:collapse;margin-top:3mm;font-size:8pt}.meta th,.meta td{border:1px solid #777;padding:1.6mm;overflow-wrap:anywhere}.meta th{width:30%;white-space:nowrap;background:#f2f2f2}.amount-due{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #111;margin:4mm 0;padding:0 2mm 2mm;font-size:12pt;font-weight:700}.amount-due strong{font-size:20pt}.lines{width:100%;border-collapse:collapse;table-layout:fixed}.lines th,.lines td{border:1px solid #777;padding:1.7mm 1.2mm;vertical-align:top;overflow-wrap:anywhere}.lines th{background:#eee;text-align:center;font-size:8pt}.lines thead{display:table-header-group}.lines tr{break-inside:avoid;page-break-inside:avoid}.num{text-align:right;font-variant-numeric:tabular-nums}.center{text-align:center}.reduced{white-space:nowrap}.legend{font-size:8pt;margin:2mm 0}.totals-block{break-inside:avoid;page-break-inside:avoid}.tax-table{width:100%;margin-top:4mm;border-collapse:collapse;font-size:8.5pt}.tax-table caption{text-align:left;font-weight:700;margin-bottom:1.5mm}.tax-table th,.tax-table td{border:1px solid #777;padding:2mm}.tax-table th{background:#f2f2f2}.tax-table td{text-align:right;white-space:nowrap}.summary{width:92mm;margin:4mm 0 0 auto;border-collapse:collapse}.summary th,.summary td{border:1px solid #777;padding:1.8mm}.summary th{background:#f2f2f2;text-align:left}.summary td{text-align:right;white-space:nowrap;font-weight:700}.note{margin-top:4mm;border-top:1px solid #aaa;padding-top:2mm;font-size:8pt;line-height:1.5;break-inside:avoid}.invoice-bank{margin:0 0 4mm;padding:2mm 2.5mm;border:1px solid #777;break-inside:avoid;page-break-inside:avoid}.invoice-bank h2{margin:0 0 1mm;font-size:9pt}.invoice-bank dl{margin:0;line-height:1.45}.invoice-bank dl>div{display:grid;grid-template-columns:minmax(0,28mm) minmax(0,1fr);gap:2mm}.invoice-bank dt{font-weight:700}.invoice-bank dd{margin:0;overflow-wrap:anywhere}@media print{.print-actions{display:none}.document{max-width:none;margin:0}.document+.document{border-top:0;padding-top:0}}</style>`;}
-  return{issuer,assertIssuer,validateSale,validateInvoice,companyHtml,delivery,invoice,css};
+  return{issuer,assertIssuer,validateSale,validateInvoice,companyHtml,delivery,invoice,creditNote,css};
 });
